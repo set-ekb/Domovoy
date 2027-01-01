@@ -81,6 +81,10 @@ sed "s|@BASE@|$PWD|" domovoy.desktop > ~/.local/share/applications/domovoy.deskt
 
 Если на машине стоит прототип, сначала проверьте каталог `~/.local/state/domovoy-timers`. Новая служба не импортирует его файлы. Дождитесь завершения прежних таймеров и остановите старую службу `domovoy-timers`. Для возврата к прототипу закройте новую панель, остановите `domovoy-schedule.service`, запустите прежнюю службу через `systemctl --user enable --now "$PWD/domovoy-timers.service"` и выполните `.venv/bin/python station.py`. Для старой службы нужен старый исполняемый файл `timer`, на чистой установке его можно собрать командой `rustc -O timer.rs -o timer`. Переключение служб не удаляет данные.
 
+## Граф кода для разработки
+
+[Graphify](docs/graphify.md) показывает связи между функциями, файлами и тестами. После локальной установки попробуйте `git graph callers vision.py:describe` и `git graph tests vision.py:capture`. Индекс обновляется при запросе и не требует фоновой службы.
+
 ## Проверки
 
 ```sh
@@ -95,6 +99,7 @@ python test_extras.py
 python test_listening.py
 python test_wake.py
 python test_vision.py
+python -m unittest test_graph
 python test_handsfree.py
 systemctl --user status domovoy domovoy-schedule
 ```

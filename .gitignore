@@ -39,3 +39,8 @@ __pycache__/
 /telegram.json
 /speakers.json
 /daily.json
+
+# Local code graph and its isolated environment
+/.graphify-venv/
+/graphify-out/
+/.graphify-cache/
