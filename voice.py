@@ -77,6 +77,7 @@ def session():
     vosk.SetLogLevel(-1)
     model = vosk.Model("vosk-model-small-ru-0.22")
     import speakers
+    import wake
 
     speaker = None
     recognizers = {}
@@ -85,6 +86,17 @@ def session():
     deadline = 0.0
     recorder = None
     pending = b""
+    carry = b""
+    gate = None
+
+    def keywords():
+        nonlocal gate
+        gate = wake.Gate(mode, command.get("strict", False))
+        engine = vosk.KaldiRecognizer(
+            model, 16000, json.dumps(gate.words, ensure_ascii=False)
+        )
+        engine.SetWords(True)
+        return engine
 
     def event(kind, text="", label="", sample=None):
         emit(
@@ -109,14 +121,18 @@ def session():
     try:
         while True:
             fds = [0]
-            if recorder:
+            if recorder and not carry:
                 fds.append(recorder.stdout)
             timeout = (
                 max(0, deadline - time.monotonic())
-                if mode in ("hear", "enroll")
+                if mode in ("hear", "enroll", "probe") or carry
                 else None
             )
             available = select.select(fds, [], [], timeout)[0]
+            if carry and not available:
+                release()
+                carry = b""
+                continue
             if 0 in available:
                 data = os.read(0, 8192)
                 if not data:
@@ -127,19 +143,24 @@ def session():
                 *lines, pending = pending.split(b"\n")
                 command = json.loads(lines[-1])
                 serial, mode = command["id"], command["mode"]
-                release()
+                if not carry or mode != "hear":
+                    release()
+                    carry = b""
+                gate = None
                 if mode == "quit":
                     return
                 if mode == "pause":
                     continue
-                if mode not in ("hear", "wake", "barge", "enroll"):
+                if mode not in ("hear", "wake", "barge", "enroll", "probe"):
                     raise ValueError("unknown mode")
                 identify = mode == "enroll" or (
                     mode == "hear" and command.get("identify")
                 )
                 key = mode, identify
-                if key not in recognizers:
-                    if mode in ("hear", "enroll"):
+                if mode in ("wake", "barge", "probe"):
+                    rec = keywords()
+                else:
+                    if key not in recognizers:
                         rec = vosk.KaldiRecognizer(model, 16000)
                         if identify:
                             if speaker is None:
@@ -147,19 +168,15 @@ def session():
                             rec.SetSpkModel(speaker)
                         else:
                             rec.SetMaxAlternatives(3)
-                    else:
-                        keywords = (
-                            ["домовой", "[unk]"]
-                            if mode == "wake"
-                            else ["домовой стоп", "стоп", "[unk]"]
-                        )
-                        rec = vosk.KaldiRecognizer(
-                            model, 16000, json.dumps(keywords, ensure_ascii=False)
-                        )
-                        rec.SetWords(True)
-                    recognizers[key] = rec
-                rec = recognizers[key]
-                rec.Reset()
+                        recognizers[key] = rec
+                    rec = recognizers[key]
+                    rec.Reset()
+                if carry:
+                    rec.AcceptWaveform(carry)
+                    carry = b""
+                    deadline = time.monotonic() + 12
+                    event("listening")
+                    continue
                 recorder = sp.Popen(
                     [
                         "pw-record",
@@ -172,10 +189,16 @@ def session():
                     stdout=sp.PIPE,
                     bufsize=0,
                 )
-                deadline = time.monotonic() + 12
+                deadline = time.monotonic() + (30 if mode == "probe" else 12)
                 event("listening")
                 continue
             if not recorder:
+                continue
+            if mode == "probe" and (not available or time.monotonic() >= deadline):
+                release()
+                gate = None
+                mode = "pause"
+                event("result")
                 continue
             if not available or (
                 mode in ("hear", "enroll") and time.monotonic() >= deadline
@@ -183,6 +206,8 @@ def session():
                 result = json.loads(rec.FinalResult())
             else:
                 audio = os.read(recorder.stdout.fileno(), 3200)
+                if gate:
+                    gate.feed(audio)
                 if not audio:
                     if recorder.wait() != 0:
                         raise RuntimeError("audio unavailable")
@@ -204,17 +229,23 @@ def session():
                         for x in variants
                     ):
                         text = "стоп"
-            if mode not in ("hear", "enroll"):
-                valid = ("домовой",) if mode == "wake" else ("домовой стоп", "стоп")
-                words = result.get("result", [])
-                if (
-                    text not in valid
-                    or not words
-                    or min(w["conf"] for w in words) < 0.8
-                ):
+            if gate is not None:
+                detected = gate.match(result)
+                if mode == "probe":
+                    if not audio:
+                        raise RuntimeError("audio ended")
+                    if detected:
+                        event("hit")
+                    detected = None
+                if not detected:
                     if recorder.poll() is not None:
                         raise RuntimeError("audio ended")
+                    rec = keywords()
                     continue
+                text, carry = detected
+                gate = None
+                if carry:
+                    deadline = time.monotonic() + 2
             elif (
                 mode == "hear"
                 and not text
@@ -222,7 +253,8 @@ def session():
                 and recorder.poll() is None
             ):
                 continue
-            release()
+            if not carry:
+                release()
             sample = result.get("spk") if result.get("spk_frames", 0) >= 110 else None
             if mode == "enroll":
                 event("result", sample=sample)

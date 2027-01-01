@@ -24,11 +24,29 @@ class Conversation:
         self.turns = collections.deque(maxlen=4)
         self.expires = 0
         self.generation = 0
+        self.topic = None
+        self.topic_expires = 0
 
     def clear(self):
         with self.guard:
             self.turns.clear()
+            self.topic = None
             self.generation += 1
+
+    def take_topic(self, version):
+        """Keep a local follow-up only for the very next request, outside cloud history."""
+        with self.guard:
+            if version != self.generation:
+                return None
+            topic, self.topic = self.topic, None
+            if self.clock() < self.topic_expires:
+                return topic
+
+    def set_topic(self, version, topic):
+        with self.guard:
+            if version == self.generation:
+                self.topic = topic
+                self.topic_expires = self.clock() + 120
 
     def snapshot(self):
         with self.guard:

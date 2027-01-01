@@ -1,5 +1,6 @@
 """Isolated data and stubs. Never send a desktop command to real hardware."""
 
+import datetime
 import json
 import tempfile
 import unittest
@@ -79,6 +80,70 @@ class StationTests(unittest.TestCase):
             characters.save("Домовой", "что-то")
         characters.FILE.chmod(0o644)
         self.assertEqual(characters.profiles()[0], "Домовой")
+
+    def test_weather_followups(self):
+        stamp = 1798786800
+        data = example(stamp)
+        data["hourly"]["precipitation_probability"] = [5] * 48
+        data["hourly"]["weather_code"][43] = 71
+        weather.CACHE.write_text(json.dumps(data))
+        clock = [0]
+        chat = services.Conversation(lambda: clock[0])
+        cloud = Mock(return_value=b"cloud")
+
+        def ask(s):
+            return bridge.ask(s, True, cloud, chat)[1]
+
+        with patch("weather.time.time", return_value=stamp):
+            self.assertIn("−8°", ask("Привет, Домовой, какая сейчас погода?"))
+            self.assertIn("Снег", ask("А завтра?"))
+            self.assertIn("Завтра в 19:00 — Слабый снег", ask("А вечером?"))
+            self.assertIn("5%", ask("А утром?"))
+            self.assertIn("Послезавтра", ask("Послезавтра"))
+            self.assertIn("прогноза пока нет", ask("Вечером"))
+            self.assertEqual(chat.snapshot()[1], [])
+            cloud.assert_not_called()
+            clock[0] = 121
+            self.assertEqual(ask("А завтра?"), "cloud")
+            self.assertNotIn("Екатеринбург", cloud.call_args.args[2].decode())
+            ask("Погода на завтра")
+            ask("Новый разговор")
+            self.assertEqual(ask("А вечером?"), "cloud")
+            ask("Погода на завтра")
+            with patch.object(bridge, "note", return_value="личная запись"):
+                ask("Вспомни заметки")
+            self.assertEqual(ask("А утром?"), "cloud")
+            self.assertNotIn("личная запись", cloud.call_args.args[2].decode())
+
+    def test_clock_followups(self):
+        chat = services.Conversation()
+        cloud = Mock(return_value=b"cloud")
+        now = datetime.datetime(2027, 1, 1, 23, 55, tzinfo=datetime.timezone.utc)
+        with (
+            patch("bridge.dt.datetime", wraps=datetime.datetime) as dt,
+            patch.object(bridge, "schedule") as scheduler,
+        ):
+            dt.now.return_value = now
+
+            def ask(s):
+                return bridge.ask(s, True, cloud, chat)[1]
+
+            self.assertEqual(ask("Домовой, который час?"), "23:55")
+            self.assertEqual(ask("А через десять минут?"), "Завтра в 00:05")
+            self.assertEqual(ask("А через двадцать две минуты?"), "Завтра в 00:17")
+            self.assertEqual(ask("Через полчаса?"), "Завтра в 00:25")
+            self.assertEqual(
+                ask("Сколько будет времени через 2 часа?"), "Завтра в 01:55"
+            )
+            scheduler.assert_not_called()
+            cloud.assert_not_called()
+            scheduler.return_value = {"answer": "Таймер поставлен"}
+            self.assertEqual(ask("Таймер чай на пять минут"), "Таймер поставлен")
+            scheduler.assert_called_once_with("voice", text="таймер чай на пять минут")
+        self.assertEqual(
+            bridge.ask("А через десять минут?", True, cloud, chat)[1], "cloud"
+        )
+        self.assertNotIn("Таймер", cloud.call_args.args[2].decode())
 
     def test_actions(self):
         with (

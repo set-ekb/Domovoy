@@ -3,7 +3,9 @@
 import json, os, tempfile, time, urllib.parse, urllib.request
 import math
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timedelta
+import re
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 DIR = (
@@ -175,34 +177,90 @@ def condition(data, now):
     )
 
 
-def answer(text):
-    if text not in (
+DAYS = ("сегодня", "завтра", "послезавтра")
+PERIODS = {"утром": 9, "днём": 14, "вечером": 19, "ночью": 23}
+
+
+class Forecast(NamedTuple):
+    day: int = 0
+    period: str = ""
+
+
+def request(text, previous=None):
+    """Return only a day and period, never the user's words."""
+    text = text.replace("днем", "днём")
+    if text in (
         "погода",
         "какая погода",
         "какая погода на улице",
         "какая сейчас погода",
         "какая погода сейчас",
-        "погода сегодня",
-        "какая сегодня погода",
         "что на улице",
         "сколько градусов",
-        "погода на завтра",
-        "какая завтра погода",
-        "погода завтра",
     ):
+        return Forecast()
+    explicit = re.fullmatch(
+        r"(?:какая (?:будет )?погода|погода|прогноз погоды) (?:на )?(.+)|какая (.+?) (?:будет )?погода",
+        text,
+    )
+    if explicit:
+        when = explicit[1] or explicit[2]
+        default_day = 0
+    elif isinstance(previous, Forecast):
+        when = text.removeprefix("а ")
+        default_day = previous.day
+        if when in ("сейчас", "теперь"):
+            return Forecast()
+    else:
         return None
+    if when in PERIODS:
+        return Forecast(default_day, when)
+    day, _, period = when.partition(" ")
+    if day in DAYS and (not period or period in PERIODS):
+        return Forecast(DAYS.index(day), period)
+    return None
+
+
+def answer(text):
+    query = request(text)
+    if query is not None:
+        return forecast(query)
+
+
+def forecast(query):
     doc = read()
     now = time.time()
     if condition(doc, now)[0] == "unknown":
         return "Свежей погоды пока нет."
     c = doc["current"]
-    d = doc["daily"]
     tz = ZoneInfo(doc["timezone"])
-    if "завтра" in text:
-        i = next((i for i, t in enumerate(d["time"]) if t > now), None)
-        if i is None:
-            return "Нет прогноза на завтра."
-        return f"Завтра — {CODES.get(d['weather_code'][i], 'прогноз')}, от {degrees(d['temperature_2m_min'][i])} до {degrees(d['temperature_2m_max'][i])}."
+    target = datetime.fromtimestamp(now, tz).date() + timedelta(days=query.day)
+    day = DAYS[query.day].capitalize()
+    if query.period:
+        h = doc["hourly"]
+        hour = PERIODS[query.period]
+        for i, stamp in enumerate(h["time"]):
+            local = datetime.fromtimestamp(stamp, tz)
+            if local.date() == target and local.hour == hour:
+                if stamp + 3600 <= now:
+                    return f"Сегодня {hour}:00 уже прошло. Спросите о погоде на завтра."
+                rain = h.get("precipitation_probability")
+                chance = ""
+                if (
+                    isinstance(rain, list)
+                    and i < len(rain)
+                    and isinstance(rain[i], (int, float))
+                    and 0 <= rain[i] <= 100
+                ):
+                    chance = f" Вероятность осадков {round(rain[i])}%."
+                return f"{day} в {hh(stamp, tz)} — {CODES.get(h['weather_code'][i], 'прогноз')}, {degrees(h['temperature_2m'][i])}.{chance}"
+        return "На этот час прогноза пока нет."
+    if query.day:
+        d = doc["daily"]
+        for i, stamp in enumerate(d["time"]):
+            if datetime.fromtimestamp(stamp, tz).date() == target:
+                return f"{day} — {CODES.get(d['weather_code'][i], 'прогноз')}, от {degrees(d['temperature_2m_min'][i])} до {degrees(d['temperature_2m_max'][i])}."
+        return f"Нет прогноза на {day.lower()}."
     wind = f"{c['wind_speed_10m']:.1f}".replace(".", ",")
     return f"{doc['city']}, на {hh(c['time'], tz)}. {CODES.get(c['weather_code'], '')}, {degrees(c['temperature_2m'])}, ощущается как {degrees(c['apparent_temperature'])}. Ветер {wind} м/с."
 

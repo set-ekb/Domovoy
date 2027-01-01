@@ -169,6 +169,27 @@ def power(action):
     dispatch("omarchy", "system", action)
 
 
+def spoken_number(text):
+    units = "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать".split()
+    tens = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
+    words = text.split()
+    if len(words) == 1 and words[0] in units + ["сто"]:
+        number = 100 if words[0] == "сто" else units.index(words[0])
+    elif (
+        len(words) in (1, 2)
+        and words[0] in tens
+        and (len(words) == 1 or words[1] in units[1:10])
+    ):
+        number = (
+            20
+            + 10 * tens.index(words[0])
+            + (units.index(words[1]) if len(words) == 2 else 0)
+        )
+    else:
+        return None
+    return number
+
+
 def volume(s):
     change = {
         "громче": "5%+",
@@ -185,22 +206,8 @@ def volume(s):
         r"(?:поставь |установи )?громкость (?:на )?([а-я ]+?)(?: процент(?:ов|а)?)?", s
     )
     if spoken:
-        units = "ноль один два три четыре пять шесть семь восемь девять десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать семнадцать восемнадцать девятнадцать".split()
-        tens = "двадцать тридцать сорок пятьдесят шестьдесят семьдесят восемьдесят девяносто".split()
-        words = spoken[1].split()
-        if len(words) == 1 and words[0] in units + ["сто"]:
-            number = 100 if words[0] == "сто" else units.index(words[0])
-        elif (
-            len(words) in (1, 2)
-            and words[0] in tens
-            and (len(words) == 1 or words[1] in units[1:10])
-        ):
-            number = (
-                20
-                + 10 * tens.index(words[0])
-                + (units.index(words[1]) if len(words) == 2 else 0)
-            )
-        else:
+        number = spoken_number(spoken[1])
+        if number is None:
             return "Назови громкость от нуля до ста."
         return volume(f"громкость {number}")
     if level and int(level[1]) > 100:

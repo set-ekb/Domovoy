@@ -11,6 +11,7 @@ VOICES = {"Обычный": "ru", "Низкий": "ru+m3", "Светлый": "ru
 class Listener(QObject):
     result = Signal(str, str)
     ready = Signal(str)
+    hit = Signal()
     failed = Signal()
 
     def __init__(self, parent):
@@ -18,6 +19,7 @@ class Listener(QObject):
         self.proc = None
         self.mode = "pause"
         self.identify = False
+        self.strict = False
         self.sample = None
         self.label = ""
         self.serial = 0
@@ -40,7 +42,14 @@ class Listener(QObject):
         self.mode = mode
         self.proc.write(
             (
-                json.dumps({"id": self.serial, "mode": mode, "identify": self.identify})
+                json.dumps(
+                    {
+                        "id": self.serial,
+                        "mode": mode,
+                        "identify": self.identify,
+                        "strict": self.strict,
+                    }
+                )
                 + "\n"
             ).encode()
         )
@@ -54,6 +63,8 @@ class Listener(QObject):
                 mode = self.mode
                 if e["event"] == "listening":
                     self.ready.emit(mode)
+                elif e["event"] == "hit" and mode == "probe":
+                    self.hit.emit()
                 elif e["event"] == "result":
                     self.mode = "pause"
                     self.label = e.get("label", "")

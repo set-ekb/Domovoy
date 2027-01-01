@@ -57,9 +57,51 @@ def note(op, value=""):
     return ipc("domovoy/core.sock", [op, value])
 
 
-def local(text):
-    cmd = re.sub("^домовой[ ,.!]+", "", text.strip(), flags=re.I).strip()
+def clock_offset(text, continuation):
+    # Only an exact time question may bypass the scheduler.
+    explicit = re.fullmatch(
+        r"(?:который (?:будет час|час будет)|сколько (?:будет времени|времени будет)) через (.+)",
+        text,
+    )
+    if explicit:
+        interval = explicit[1]
+    elif continuation and text.removeprefix("а ").startswith("через "):
+        interval = text.removeprefix("а ")[6:]
+    else:
+        return None
+    special = {
+        "минуту": 1,
+        "четверть часа": 15,
+        "полчаса": 30,
+        "час": 60,
+        "полтора часа": 90,
+    }
+    if interval in special:
+        return special[interval]
+    match = re.fullmatch(r"(.+) (минут[ауы]?|час(?:а|ов)?)", interval)
+    if not match:
+        return None
+    amount = match[1]
+    if re.fullmatch(r"[0-9]{1,4}", amount):
+        n = int(amount)
+    else:
+        words = amount.split()
+        if not words:
+            return None
+        words[-1] = {"одну": "один", "две": "два"}.get(words[-1], words[-1])
+        n = desktop.spoken_number(" ".join(words))
+    if not n:
+        return None
+    minutes = n * (60 if match[2].startswith("час") else 1)
+    return minutes if minutes <= 1440 else None
+
+
+def local(text, conversation=None, version=0):
+    cmd = re.sub(
+        "^(?:привет[ ,.!]+)?домовой[ ,.!]+", "", text.strip(), flags=re.I
+    ).strip()
     s = cmd.lower().rstrip(" .?!")
+    previous = conversation.take_topic(version) if conversation else None
     if s in ("диагностика станции", "проверь станцию"):
         return maintenance.check()
     for prefix in (
@@ -84,14 +126,32 @@ def local(text):
             if op == "find" and arg and answer == "Нет заметок":
                 return memory.recall(STATE / "domovoy/notes.db", arg)
             return answer
-    if s in ("время", "сколько времени", "который час", "сколько сейчас времени"):
-        return dt.datetime.now(zone()).strftime("%H:%M")
+    offset = clock_offset(s, previous == "clock")
+    if offset is not None or s in (
+        "время",
+        "сколько времени",
+        "который час",
+        "сколько сейчас времени",
+    ):
+        if conversation:
+            conversation.set_topic(version, "clock")
+        now = dt.datetime.now(zone())
+        if not offset:
+            return now.strftime("%H:%M")
+        then = dt.datetime.fromtimestamp(now.timestamp() + 60 * offset, now.tzinfo)
+        return ("Завтра в " if then.date() != now.date() else "В ") + then.strftime(
+            "%H:%M"
+        )
+    forecast = weather.request(s, previous)
+    if forecast is not None:
+        if conversation:
+            conversation.set_topic(version, forecast)
+        return weather.forecast(forecast)
     for handle in (
         services.handle,
         extensions.handle,
         services.home_action,
         characters.handle,
-        weather.answer,
         desktop.handle,
     ):
         result = handle(s)
@@ -138,7 +198,7 @@ def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
             conversation.clear()
         return "На устройстве", "Разговор завершён. Контекст очищен."
     version, history = conversation.snapshot() if conversation else (0, [])
-    a = local(text)
+    a = local(text, conversation, version)
     if a is not None:
         if conversation and a.startswith("Теперь говорю в стиле «"):
             conversation.clear()

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QListWidget,
 )
-from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings
+from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings, QElapsedTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from scene import Landscape, icon
 import bridge as b
@@ -161,6 +161,7 @@ class Station(QWidget):
         self.handsfree = False
         self.waiting_name = False
         self.receiving = False
+        self.relisten = False
         self.listener = listening.Listener(self)
         self.enrolling = ""
         self.listener.ready.connect(self.hearing)
@@ -203,7 +204,7 @@ class Station(QWidget):
         self.wake = button("Ждать имя", self.toggle_name, "mic")
         self.wake.setCheckable(True)
         self.wake.setToolTip(
-            "Локальное ожидание слова «Домовой» до выключения или закрытия панели. Скажи имя, дождись «Слушаю», затем задай вопрос."
+            "Локальное ожидание имени. Имя и вопрос можно произнести одной фразой. Esc выключает микрофон."
         )
         head.addWidget(self.wake)
         self.sound = button("", self.toggle_speech, None, "square")
@@ -478,6 +479,18 @@ class Station(QWidget):
         self.provider_box.activated.connect(self.change_provider)
         model_line.addWidget(self.provider_box, 1)
         opts.addLayout(model_line)
+        activation = row(8)
+        self.strict = QCheckBox("Вызов «Привет, Домовой»")
+        self.strict.setToolTip(
+            "Меньше случайных срабатываний при работающем телевизоре. Сама по себе настройка микрофон не включает."
+        )
+        self.strict.setChecked(self.config.value("strictWake", False, type=bool))
+        self.listener.strict = self.strict.isChecked()
+        self.strict.toggled.connect(self.set_strict)
+        activation.addWidget(self.strict, 1)
+        self.probe = button("Проверить микрофон", self.probe_room, "mic")
+        activation.addWidget(self.probe)
+        opts.addLayout(activation)
         design = row(8)
         design.addWidget(label("Тема", 18))
         theme = QComboBox()
@@ -1030,13 +1043,98 @@ class Station(QWidget):
             except OSError:
                 QMessageBox.warning(self, "Голоса", "Не удалось обновить файл.")
 
+    def probe_room(self):
+        if self.busy:
+            return
+        if self.waiting_name:
+            self.wake.setChecked(False)
+            self.toggle_name()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Домовой · проверка микрофона")
+        layout = column(dialog, 24, 16)
+        layout.addWidget(label("Проверка с телевизором", 24, PEACH, 700))
+        description = label(
+            f"Первый раз оставь телевизор включённым и помолчи. Затем повтори тест и скажи «{self.call_name()}» три раза с паузами. "
+            "Команды и облако отключены. Запись не сохраняется.",
+            18,
+        )
+        description.setFixedWidth(500)
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        status = label("Микрофон выключен", 21, PEACH, 650)
+        layout.addWidget(status)
+        controls = row()
+        layout.addLayout(controls)
+        listener = listening.Listener(dialog)
+        listener.strict = self.listener.strict
+        clock = QElapsedTimer()
+        timer = QTimer(dialog)
+        hits = 0
+
+        def tick():
+            status.setText(
+                f"Осталось {max(0, 30 - clock.elapsed() // 1000)} с    ·    Срабатываний — {hits}"
+            )
+
+        def start():
+            nonlocal hits
+            hits = 0
+            begin.setEnabled(False)
+            status.setText("Загружаю распознавание…")
+            listener.request("probe")
+
+        def ready(mode):
+            clock.start()
+            tick()
+            timer.start(250)
+
+        def hit():
+            nonlocal hits
+            hits += 1
+            tick()
+
+        def finish(message):
+            timer.stop()
+            listener.close()
+            status.setText(message)
+            begin.setText("Повторить")
+            begin.setEnabled(True)
+
+        listener.hit.connect(hit)
+        listener.ready.connect(ready)
+        listener.result.connect(
+            lambda *_: finish(f"За 30 с срабатываний — {hits}. Микрофон выключен.")
+        )
+        listener.failed.connect(
+            lambda: finish("Нет звука. Проверь подключение микрофона.")
+        )
+        timer.timeout.connect(tick)
+        begin = button("Начать на 30 с", start, style="primary")
+        controls.addWidget(begin)
+        controls.addWidget(button("Закрыть", dialog.reject))
+        try:
+            dialog.exec()
+        finally:
+            timer.stop()
+            listener.close()
+            dialog.deleteLater()
+
+    def set_strict(self, enabled):
+        self.listener.strict = enabled
+        self.config.setValue("strictWake", enabled)
+        if self.waiting_name and not self.busy:
+            self.listener.request("wake")
+
+    def call_name(self):
+        return "Привет, Домовой" if self.listener.strict else "Домовой"
+
     def toggle_name(self):
         self.waiting_name = self.wake.isChecked()
         self.wake.setText("Имя · вкл" if self.waiting_name else "Ждать имя")
         if self.waiting_name:
             self.show_reply(
                 "Включаю микрофон",
-                "Скажи «Домовой» отдельно. После надписи «Слушаю» задай вопрос. Для выключения нажми «Имя · вкл» или Esc.",
+                f"Скажи «{self.call_name()}, который час?» или произнеси имя и дождись «Слушаю». Esc выключает микрофон.",
             )
             self.listener.request("wake")
         else:
@@ -1067,7 +1165,7 @@ class Station(QWidget):
 
     def hearing(self, mode):
         if mode == "wake":
-            self.caption.setText("Жду «Домовой»")
+            self.caption.setText(f"Жду «{self.call_name()}»")
         if mode in ("hear", "enroll"):
             self.caption.setText("Слушаю…")
 
@@ -1092,7 +1190,7 @@ class Station(QWidget):
         elif mode == "wake" and self.waiting_name and not self.busy:
             self.live_start()
         elif mode == "barge" and self.handsfree:
-            self.stop()
+            self.stop(relisten=text == "домовой")
         elif mode == "hear" and self.handsfree:
             self.receiving = False
             value = desktop.normalize(text)
@@ -1137,7 +1235,14 @@ class Station(QWidget):
         )
 
     def enable_buttons(self, enabled):
-        for control in (self.dialog, self.live, self.clear, self.wake, self.send):
+        for control in (
+            self.dialog,
+            self.live,
+            self.clear,
+            self.wake,
+            self.send,
+            self.probe,
+        ):
             control.setEnabled(enabled)
 
     def dialog_start(self):
@@ -1290,12 +1395,14 @@ class Station(QWidget):
         else:
             self.start("")
 
-    def stop(self):
+    def stop(self, relisten=False):
+        self.relisten = relisten
         self.enrolling = ""
         waiting = self.receiving
         self.receiving = False
         self.handsfree = False
-        self.listener.request("pause")
+        if not relisten:
+            self.listener.request("pause")
         self.dialog_left = 0
         self.cancel.set()
         p = self.process
@@ -1304,7 +1411,7 @@ class Station(QWidget):
                 os.killpg(p.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-        self.show_reply("Остановлено", "")
+        self.show_reply("Переключаюсь…" if relisten else "Остановлено", "")
         if waiting:
             self.idle()
 
@@ -1313,6 +1420,12 @@ class Station(QWidget):
         self.update_profile()
         self.busy = False
         self.enable_buttons(True)
+        if self.relisten:
+            self.relisten = False
+            if self.tab == 0 and self.isVisible():
+                self.handsfree = True
+                self.listen_next()
+                return
         if self.handsfree and not self.cancel.is_set() and self.tab == 0:
             self.listen_next()
             return
