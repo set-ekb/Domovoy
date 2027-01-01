@@ -42,15 +42,66 @@ meter{width:100%;height:14px;accent-color:#8bcfc1}
 #counts div{background:#1c1d24;border-radius:14px;padding:12px 2px;font-size:clamp(11px,3vw,14px);color:#cac7d3}
 #counts b{display:block;font-size:25px;color:#ffbb82}
 footer{margin-top:18px;color:#9ea1b2;font-size:13px}
+nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:#20222a;border-radius:16px;padding:4px;margin:18px 0 12px}
+nav button{background:transparent;font-size:14px;color:#d3cfd8;border-radius:12px;padding:13px 0}
+nav button[aria-pressed=true],button.primary,.primary{background:#ffb277;color:#302013}
+.card{border-radius:20px;background:#1c1d25;padding:16px;margin:12px 0}
+.card h2{margin:0}
+.card button{background:#303240;border-radius:13px;padding:14px 8px}
+.card button.primary{background:#ffb277;color:#302013}
+.strip{display:flex;gap:8px;align-items:center;margin-top:12px}
+.strip>*{flex:1;min-width:0;text-align:center}
+#level{font-size:28px;font-weight:650;color:#ffba88}
+input[type=range]{padding:0;accent-color:#ffb277;height:36px;margin:12px 0 0}
+#now{display:flex;justify-content:space-between;align-items:baseline;margin:8px 2px 14px;gap:16px}
+#now time{font-size:32px}
+#now p{margin:0;text-align:right;font-size:14px;color:#cecbd6}
+#feedback{position:sticky;top:6px;z-index:5;background:#383044;border:1px solid #694d62;padding:12px;border-radius:14px;font-size:15px}
+#thread{max-height:42vh;overflow-y:auto}
+#thread p{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 14px;background:#292b37;border-radius:16px;margin:10px 14% 10px 0}
+#thread p.mine{background:#483547;margin:10px 0 10px 14%}
+textarea{width:100%;background:#15161d;color:inherit;border:1px solid #484b59;font:inherit;resize:vertical;padding:12px;border-radius:14px;min-height:82px;margin:12px 0 0}
+select{font:inherit;color:inherit;background:#272932;padding:11px;border:1px solid #454752;border-radius:12px;width:100%;margin:10px 0}
+#eventlist .event{border-top:1px solid #44444e;margin-top:14px;padding-top:12px}
+#countdown{font-variant-numeric:tabular-nums}
+#clip{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+#cliplabel{background:#383b49;padding:14px 6px;border-radius:13px;font-weight:600}
+#clip:focus+label{outline:2px solid #ffb277}
+#voiceStatus{color:#ffd1a6;margin-top:10px}
+#timerStart{min-width:90px}
+#ask .strip button{padding-inline:5px}
+#forget{font-size:14px;background:transparent;color:#ffbe97}
+button, input, label{touch-action:manipulation}
+@media(max-width:385px){
+  .card{padding:12px}
+  .strip{gap:5px}
+  .strip button{padding-inline:2px;font-size:15px}
+  nav button{font-size:13px}
+  #counts div{font-size:11px}
+}
+@media(max-width:345px){
+  .player-buttons{display:grid;grid-template-columns:repeat(2,1fr)}
+}
 </style>
 <header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой<span id="link">Подключаюсь…</span></header>
 <article id="pair" role="status"><b id="prompt">Подключаюсь к станции…</b>
 <div id="code" style="font-size:46px;font-weight:700;letter-spacing:.14em;font-variant-numeric:tabular-nums"></div>
 <p id="help">Проверь, что телефон и станция подключены к одной сети.</p></article>
 <main id="control" hidden>
-<button id="ping" data-op="ping" disabled style="margin-top:14px;width:100%">Проверить связь с экраном</button>
-<small id="pong" role="status"></small>
-<article><time>– –</time><p id="weather">Получаю прогноз…</p><p id="tomorrow"></p></article>
+<nav aria-label="Разделы"><button data-tab="sound" aria-pressed="true">Пульт</button><button data-tab="chat">Чат</button><button data-tab="agenda">События</button><button data-tab="station">Станция</button></nav>
+<div id="feedback" role="status" hidden></div>
+<div id="now"><time>– –</time><p id="weather">Получаю прогноз…</p></div>
+<section id="sound" data-page>
+<div class="card">
+<div class="line"><h2>Звук станции</h2><b id="level">—</b></div>
+<input id="gain" type="range" min="0" max="100" aria-label="Громкость">
+<div class="strip"><button data-action="quieter">−5%</button><button id="mute" data-action="mute">Без звука</button><button data-action="louder">+5%</button></div>
+</div>
+<div class="card"><h2>Видео и музыка</h2>
+<small>Открой видео или музыку на мини-ПК. Здесь можно управлять воспроизведением.</small>
+<div class="strip player-buttons"><button data-player="Previous">Назад</button><button class="primary" data-player="Play">Играть</button><button data-player="Pause">Пауза</button><button data-player="Next">Далее</button></div>
+</div>
+<div id="local">
 <div class="line"><h2>Медиатека</h2><button id="stop" data-op="stop" disabled>Стоп</button></div>
 <div id="playing">Загружаю очередь…</div>
 <progress value="0" max="1" aria-label="Воспроизведение"></progress>
@@ -62,6 +113,38 @@ footer{margin-top:18px;color:#9ea1b2;font-size:13px}
 <div id="tracks"></div>
 </details>
 <div id="notice" role="status">Управление плеером станции</div>
+</div>
+</section>
+<section data-page id="chat" hidden>
+<div class="line"><h2>Спроси Домового</h2><button id="forget">Очистить</button></div>
+<small id="provider"></small>
+<div id="thread" aria-live="polite"></div>
+<form class="card" id="ask">
+<textarea maxlength="600" placeholder="Напиши вопрос или надиктуй его…" id="question" aria-label="Вопрос"></textarea>
+<div class="strip"><input id="clip" type="file" accept="audio/*" capture="user"><label for="clip" id="cliplabel">Голос</label><button id="submit" class="primary">Отправить</button></div>
+<small id="voiceStatus" role="status"></small>
+</form>
+<small>Голос · запиши или выбери аудио до 15 секунд и 2 МБ. Станция распознает речь. Проверь текст и нажми «Отправить». Можно использовать диктовку клавиатуры.</small>
+<p><small>Этот чат отдельный. Не вводи пароли и личные данные. Соединение по HTTP.</small></p>
+</section>
+<section data-page id="agenda" hidden>
+<div class="card"><h2>Новое событие</h2>
+<select id="kind" aria-label="Тип события"><option value="timer">Таймер</option><option value="alarm">Будильник</option><option value="reminder">Напоминание</option></select>
+<div id="mins"><small>Через сколько минут</small><div class="strip"><button data-min="5">5</button><button data-min="10">10</button><button data-min="15">15</button><button data-min="30">30</button></div>
+<input id="minutes" type="number" min="1" max="1440" value="10" inputmode="numeric" aria-label="Минуты"></div>
+<input id="at" aria-label="Время на станции" type="time" value="07:30" hidden>
+<input id="label" aria-label="О чём напомнить" maxlength="120" placeholder="О чём напомнить?" hidden>
+<button id="timerStart" style="width:100%" class="primary">Установить на станции</button>
+</div>
+<button id="dismiss" class="primary" style="width:100%" hidden>Выключить сигнал</button>
+<div class="card"><h2>События этого сеанса</h2><div id="eventlist"></div></div>
+<small>Сигнал прозвучит на мини-ПК. После закрытия пульта события сохранятся. Менять их можно на станции.</small>
+</section>
+<section data-page id="station" hidden>
+<button id="ping" data-op="ping" disabled style="width:100%">Проверить связь с экраном</button>
+<small id="pong" role="status"></small>
+<article><b>Завтра</b><p id="tomorrow"></p></article>
+<h2>Нагрузка</h2>
 <section class="resources">
 <div class="line"><b id="cpu">Процессор</b><span id="temp"></span></div>
 <canvas width="800" height="116" aria-label="Загрузка процессора за последние минуты"></canvas>
@@ -70,8 +153,9 @@ footer{margin-top:18px;color:#9ea1b2;font-size:13px}
 <small id="disk"></small>
 </section>
 <section id="counts" aria-label="События расписания"><div><b id="timer">—</b>Таймеры</div><div><b id="alarm">—</b>Будильники</div><div><b id="reminder">—</b>Напоминания</div></section>
+</section>
 </main>
-<footer>Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
+<footer>Только для доверенного Wi-Fi · HTTP без шифрования. Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
 <script>
 const el=id=>document.getElementById(id), samples=[];
 let key=location.hash.slice(1), client='', paired=false;
@@ -148,13 +232,20 @@ function show(d){
   el('disk').textContent=m.free_mb==null?'Нет показаний':'Свободно '+m.free_mb+' МБ памяти и '+m.disk_gb+' ГБ на диске';
   for (const k of ['timer','alarm','reminder']) el(k).textContent=d.agenda?.[k]??'—';
   chart(m.cpu);
+  el('local').hidden=!tracks?.length;
   if(d.media)player(d.media);
+  if(d.station)stationState(d.station);
 }
-async function request(op,method='GET'){
-  const r=await fetch('/'+op,{method,headers:{'X-Domovoy':key,'X-Phone':client},cache:'no-store',signal:AbortSignal.timeout(4500)});
+async function request(op,method='GET',body){
+  const headers={'X-Domovoy':key,'X-Phone':client};
+  if(body)headers['Content-Type']=op==='voice'?'application/octet-stream':'application/json';
+  const abort=new AbortController(), timer=setTimeout(()=>abort.abort(),body?15000:5000);
+  let r;
+  try{r=await fetch('/'+op,{method,headers,body,cache:'no-store',signal:abort.signal})}
+  finally{clearTimeout(timer)}
   if(r.status===403)closed=true;
   if(!r.ok)throw Error();
-  if(method==='GET'||op==='pair')return r.json();
+  if(method==='GET'||op==='pair'||body)return r.json();
 }
 function controls(enabled){
   online=enabled;
@@ -168,7 +259,12 @@ function offline(){
     el('code').textContent='';
     el('prompt').textContent=closed?'Доступ закрыт':'Нет связи';
     el('help').textContent=closed?'Открой новый пульт на станции и отсканируй QR-код.':'Проверь домашний Wi-Fi. Подключусь повторно.';
-    if(closed){try{sessionStorage.removeItem('pair')}catch{}}
+    if(closed){
+      el('thread').replaceChildren();
+      el('question').value=el('label').value='';
+      el('eventlist').replaceChildren();
+      try{sessionStorage.removeItem('pair')}catch{}
+    }
   }
   el('link').textContent=closed?'Сеанс завершён':'Нет связи';
   el('notice').textContent='Проверь пульт на станции.';
@@ -233,6 +329,144 @@ async function refresh(){
     controls(true);
   }catch{offline()}finally{reading=false}
 }
+let sending=false, working=false, toast, timers=[];
+const on=(id,event,fn)=>el(id).addEventListener(event,fn);
+function notify(text){
+  el('feedback').textContent=text;
+  el('feedback').hidden=false;
+  clearTimeout(toast);
+  toast=setTimeout(()=>el('feedback').hidden=true,4300);
+}
+for(const tab of document.querySelectorAll('[data-tab]')){
+  tab.onclick=()=>{
+    for(const section of document.querySelectorAll('[data-page]'))section.hidden=section.id!==tab.dataset.tab;
+    for(const other of document.querySelectorAll('[data-tab]'))other.setAttribute('aria-pressed',String(other===tab));
+    el('feedback').hidden=true;
+    refresh();
+  };
+}
+function countdown(){
+  for(const item of timers){
+    const sec=item.paused?item.left:Math.max(0,item.left-Math.floor((performance.now()-item.start)/1000));
+    item.node.textContent=(item.paused?'Пауза · ':'')+stamp(sec);
+  }
+}
+setInterval(countdown,1000);
+function stationState(s){
+  const gain=el('gain');
+  gain.disabled=s.level==null;
+  if(document.activeElement!==gain){
+    if(s.level!=null)gain.value=s.level;
+    el('level').textContent=s.level==null?'—':s.level+'%';
+  }
+  el('mute').dataset.action=s.muted?'unmute':'mute';
+  el('mute').textContent=s.muted?'Вкл. звук':'Без звука';
+  el('provider').textContent=s.provider?'Текст вопроса получит '+s.provider+'. Звук распознаётся на станции.':'Облако отключено. Спроси время или погоду.';
+  el('dismiss').hidden=!s.ring;
+  const list=el('eventlist');
+  list.replaceChildren();
+  timers=[];
+  if(!s.events?.length)list.textContent=s.events?'Пока нет событий':'Расписание недоступно';
+  for (const entry of s.events||[]){
+    const row=document.createElement('div');
+    row.className='event';
+    const name={timer:'Таймер',reminder:'Напоминание',alarm:'Будильник'}[entry.kind];
+    const title=document.createElement('b');
+    title.textContent=name+' · ';
+    const value=document.createElement('span');
+    if(entry.kind==='timer')timers.push({...entry,node:value,start:performance.now()});
+    else value.textContent=entry.at;
+    const bar=document.createElement('div');
+    bar.className='strip';
+    const action=(name,op)=>{
+      const b=document.createElement('button');
+      b.textContent=name;
+      b.onclick=()=>{if(op!=='remove'||confirm('Удалить это событие со станции?'))act(op,entry.id)};
+      bar.append(b);
+    };
+    if(entry.kind==='timer')action(entry.paused?'Продолжить':'Пауза',entry.paused?'resume':'pause');
+    action('Удалить','remove');
+    row.append(title,value,bar);list.append(row);
+  }
+  countdown();
+}
+async function act(op,value,label){
+  if(closed||!online)return notify('Нет связи со станцией');
+  if(sending)return;
+  sending=true;
+  try{
+    const result=await request('control','POST',JSON.stringify({op,value,label}));
+    if(closed)return;
+    notify(result.error||result.text);
+    if(!result.error&&op==='forget')el('thread').replaceChildren();
+    if(!result.error&&op==='reminder')el('label').value='';
+  }catch{if(closed)offline();else notify('Нет подтверждения. Проверь состояние станции.')}
+  finally{sending=false;setTimeout(refresh,200)}
+}
+for(const b of document.querySelectorAll('[data-action]'))b.onclick=()=>act(b.dataset.action);
+for(const b of document.querySelectorAll('[data-player]'))b.onclick=()=>act('player',b.dataset.player);
+for(const b of document.querySelectorAll('[data-min]'))b.onclick=()=>el('minutes').value=b.dataset.min;
+on('gain','input',e=>el('level').textContent=e.target.value+'%');
+on('gain','change',e=>{act('level',Number(e.target.value));e.target.blur()});
+on('kind','change',()=>{
+  const kind=el('kind').value;
+  el('mins').hidden=kind==='alarm';
+  el('at').hidden=kind!=='alarm';
+  el('label').hidden=kind!=='reminder';
+});
+el('dismiss').onclick=()=>act('dismiss');
+el('timerStart').onclick=()=>{
+  const kind=el('kind').value, minutes=Number(el('minutes').value);
+  if(kind==='alarm'&&!el('at').value)return notify('Выбери время');
+  if(kind!=='alarm'&&(!Number.isInteger(minutes)||minutes<1||minutes>1440))return notify('Укажи от 1 до 1440 минут');
+  if(kind==='reminder'&&!el('label').value.trim())return notify('Введи текст напоминания');
+  act(kind,kind==='alarm'?el('at').value:minutes,el('label').value.trim());
+};
+function bubble(text,mine){
+  const p=document.createElement('p'),thread=el('thread');
+  if(mine)p.className='mine';
+  p.textContent=text;thread.append(p);
+  thread.scrollTop=thread.scrollHeight;
+}
+async function submitQuestion(file){
+  if(closed||!online)return notify('Нет связи со станцией');
+  if(working)return;
+  const input=el('question'), text=input.value.trim(),status=el('voiceStatus');
+  if(!file&&!text)return;
+  if(file&&text&&!confirm('Заменить черновик текстом записи?'))return;
+  if(file&&(!file.size||file.size>2097152))return notify('Выбери запись до 2 МБ');
+  working=true;
+  el('submit').disabled=el('clip').disabled=el('forget').disabled=input.disabled=true;
+  if(!file)bubble(text,true);
+  status.textContent=file?'Распознаю на станции…':'Домовой отвечает…';
+  try{
+    let job=await request(file?'voice':'control','POST',file||JSON.stringify({op:'chat',value:text}));
+    if(job.error){status.textContent=job.error;return}
+    const end=Date.now()+110000;
+    while(!closed&&Date.now()<end){
+      await new Promise(resolve=>setTimeout(resolve,950));
+      const result=await request('job/'+job.job);
+      if(closed)return;
+      if(result.waiting)continue;
+      if(result.error){status.textContent=result.error;return}
+      if(file){
+        input.value=result.text;
+        status.textContent='Проверь текст перед отправкой.';
+      }else{
+        input.value='';bubble(result.text,false);status.textContent='';
+      }
+      return;
+    }
+    status.textContent='Нет ответа от станции.';
+  }catch{if(closed)offline();else status.textContent='Связь прервалась. Попробуй ещё раз.'}
+  finally{
+    working=false;
+    el('submit').disabled=el('clip').disabled=el('forget').disabled=input.disabled=false;
+  }
+}
+on('ask','submit',e=>{e.preventDefault();submitQuestion(null)});
+on('clip','change',e=>{const file=e.target.files[0];if(file)submitQuestion(file);e.target.value=''});
+el('forget').onclick=()=>act('forget');
 buttons.forEach(b=>b.onclick=()=>command(b.dataset.op));
 refresh();
 setInterval(refresh,5000);

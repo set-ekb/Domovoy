@@ -4,7 +4,9 @@ work=$(mktemp -d)
 trap 'rmdir "$work" 2>/dev/null || true' EXIT
 cd "$work"
 cmd=(codex exec --ignore-user-config --no-subagents --ephemeral --skip-git-repo-check --sandbox read-only --disable apps --disable shell_tool --disable unified_exec)
-if [[ $# == 1 ]]; then
+if [[ $# == 1 && "$1" == "--phone" ]]; then
+  cmd+=(-c 'web_search="disabled"' -c 'mcp_servers={}')
+elif [[ $# == 1 ]]; then
   cmd+=(--image "$1" -c 'web_search="disabled"')
 elif [[ $# != 0 ]]; then
   exit 2

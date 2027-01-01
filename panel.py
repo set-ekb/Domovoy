@@ -707,7 +707,7 @@ class Station(QWidget):
         main.addWidget(self.hint)
         self.select(0)
         self.idle()
-        if self.listener.neural and "--preview" not in sys.argv:
+        if self.listener.neural and "--preview" not in sys.argv and "--phone" not in sys.argv:
             self.listener.request("warm")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -869,7 +869,7 @@ class Station(QWidget):
         dialog.setWindowTitle("Домовой · пульт телефона")
         panel = column(dialog, 22)
         info = label(
-            "На 15 минут открыть плеер, прогноз, нагрузку и счётчики расписания в местной сети? Используй только доверенный Wi-Fi. Соединение по HTTP без шифрования.",
+            "Пульт откроет звук, плеер, ввод с телефона и создание событий на 15 минут. Используй только доверенный Wi-Fi. Соединение по HTTP без шифрования.",
             18,
         )
         info.setWordWrap(True)
@@ -911,6 +911,7 @@ class Station(QWidget):
             nonlocal server
             start.setEnabled(False)
             try:
+                import mobile
                 sampler = monitor.System()
                 playlist = remote.Playlist(
                     self.library.files, self.track_requested.emit, titles.isChecked()
@@ -923,6 +924,7 @@ class Station(QWidget):
                     ),
                     self.media_requested.emit,
                     playlist=playlist,
+                    station=mobile.Controls(self.zone, self.provider if self.cloud else None),
                 )
                 png = sp.check_output(
                     ["qrencode", "-s", "10", "-o", "-", "-t", "PNG"],
@@ -934,7 +936,7 @@ class Station(QWidget):
                     raise ValueError
                 qr.setPixmap(img)
                 info.setText(
-                    "Сканируй QR-код в том же домашнем Wi-Fi. Сверь шесть цифр на телефоне и телевизоре. Разреши доступ только при совпадении. HTTP без шифрования."
+                    "Сканируй QR в домашнем Wi-Fi. Сверь цифры для доступа к звуку, плееру, созданию событий и чату. HTTP без шифрования."
                 )
                 start.hide()
                 titles.hide()

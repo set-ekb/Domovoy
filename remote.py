@@ -1,4 +1,4 @@
-"""Optional short-lived phone remote for a trusted LAN. No text input, notes or shell."""
+"""Optional short-lived phone remote for a trusted LAN. No desktop command parser, notes or shell."""
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
@@ -140,7 +140,7 @@ class PhoneServer(HTTPServer):
         return "Открой пульт на телефоне для проверки связи"
 
 
-def serve(host, info, control, lifetime=900, *, playlist=None):
+def serve(host, info, control, lifetime=900, *, playlist=None, station=None):
     key = secrets.token_urlsafe(24)
     expires = time.monotonic() + lifetime
     page = PAGE.read_bytes()
@@ -184,8 +184,12 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
                 return self.reply(200, page, "text/html")
             if not self.valid_link() or not self.paired():
                 return self.reply(403)
+            if station and re.fullmatch(r"/job/[0-9a-f]{20}", self.path):
+                return self.reply(200, json.dumps(station.result(self.path[5:])).encode())
             if self.path == "/info":
                 data = dict(info())
+                if station:
+                    data["station"] = station.state()
                 if playlist:
                     data["media"] = playlist.status
                 self.reply(200, json.dumps(data).encode())
@@ -208,6 +212,24 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
                 return self.reply(200, json.dumps(reply).encode())
             if not self.paired():
                 return self.reply(403)
+            if station and self.path in ("/control", "/voice"):
+                from mobile import MAX_CLIP
+                voice = self.path == "/voice"
+                limit = MAX_CLIP if voice else 4096
+                kind = "application/octet-stream" if voice else "application/json"
+                try:
+                    size = int(self.headers.get("Content-Length","0"))
+                    if (not 0 < size <= limit or self.headers.get_content_type() != kind
+                            or self.headers.get("Transfer-Encoding") is not None):
+                        return self.reply(413)
+                    self.request.settimeout(4)
+                    raw = self.rfile.read(size)
+                    if len(raw) != size or not self.allowed():
+                        return self.reply(403)
+                    result = station.start("voice", raw) if voice else station.action(json.loads(raw))
+                except (OSError, ValueError, KeyError, TypeError, RecursionError, sp.SubprocessError, IndexError):
+                    result = {"error":"Не удалось выполнить действие. Проверь значение и состояние станции."}
+                return self.reply(200, json.dumps(result).encode())
             if self.path == "/ping":
                 self.server.last_ping = self.server.last_seen = time.monotonic()
                 return self.reply(204)
@@ -225,6 +247,7 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
 
     server = PhoneServer((host, 0), Request)
     server.pairing = Pairing(expires)
+    server.station = station
     authority = f"{host}:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, args=(0.15,), daemon=True)
     thread.start()
@@ -234,3 +257,5 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
 def close(server):
     server.shutdown()
     server.server_close()
+    if server.station:
+        server.station.close()
