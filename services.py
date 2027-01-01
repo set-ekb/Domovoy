@@ -1,0 +1,195 @@
+"""Opt-in station services. No background network access or executable plug-ins."""
+
+import collections
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import subprocess as sp
+import tempfile
+import threading
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+
+CONFIG = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config") / "domovoy"
+
+
+class Conversation:
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.guard = threading.Lock()
+        self.turns = collections.deque(maxlen=4)
+        self.expires = 0
+        self.generation = 0
+
+    def clear(self):
+        with self.guard:
+            self.turns.clear()
+            self.generation += 1
+
+    def snapshot(self):
+        with self.guard:
+            if self.clock() >= self.expires and self.turns:
+                self.turns.clear()
+                self.generation += 1
+            return self.generation, list(self.turns)
+
+    def remember(self, version, text, answer):
+        with self.guard:
+            if version == self.generation:
+                self.turns.append({"question": text[:700], "answer": answer[:900]})
+                self.expires = self.clock() + 300
+
+
+def media(action):
+    def bus(*args):
+        return sp.check_output(
+            ["busctl", "--user", "--no-pager", *args],
+            timeout=3,
+            text=True,
+            stderr=sp.DEVNULL,
+        )
+
+    try:
+        players = [
+            s.split()[0]
+            for s in bus("--no-legend", "list").splitlines()
+            if s.startswith("org.mpris.MediaPlayer2.")
+        ]
+        if not players:
+            return "Нет открытого медиаплеера с поддержкой MPRIS."
+        path = "/org/mpris/MediaPlayer2"
+        iface = "org.mpris.MediaPlayer2.Player"
+        if len(players) > 1:
+            players = [
+                p
+                for p in players
+                if "Playing" in bus("get-property", p, path, iface, "PlaybackStatus")
+            ]
+        if len(players) != 1:
+            return "Открыто несколько плееров. Выберите один для воспроизведения."
+        player = players[0]
+        if action != "Status":
+            bus("call", player, path, iface, action)
+        status = bus("get-property", player, path, iface, "PlaybackStatus").strip()
+        status = {
+            's "Playing"': "Воспроизведение",
+            's "Paused"': "Пауза",
+            's "Stopped"': "Остановлено",
+        }.get(status, "Плеер")
+        return status + " · " + player.split(".")[3]
+    except (sp.SubprocessError, OSError):
+        return "Нет связи с медиаплеером."
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def sensor(alias):
+    path = CONFIG / "home.json"
+    if not path.is_file():
+        return "Home Assistant не подключён. Добавьте домашние датчики в home.json."
+    try:
+        if path.stat().st_mode & 0o077:
+            return "Ограничьте доступ к home.json правами 600."
+        cfg = json.loads(path.read_text())
+        entity = cfg["sensors"].get(alias)
+        if not entity:
+            return "Доступные датчики: " + ", ".join(cfg["sensors"])
+        url = urllib.parse.urlsplit(cfg["url"])
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.path not in ("", "/")
+            or url.query
+            or url.fragment
+        ):
+            return "Для датчиков укажите адрес HTTPS без пути."
+        if not re.fullmatch(r"(binary_sensor|sensor)\.[a-z0-9_]+", entity):
+            return "Допустимы только датчики."
+        req = urllib.request.Request(
+            cfg["url"].rstrip("/") + "/api/states/" + entity,
+            headers={"Authorization": "Bearer " + cfg["token"]},
+        )
+        op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+        with op.open(req, timeout=4) as result:
+            value = json.loads(result.read(65536))
+        if value["entity_id"] != entity or value["state"] in ["unknown", "unavailable"]:
+            return "Нет актуального показания."
+        return f"{alias} — {value['state']} {value.get('attributes', {}).get('unit_of_measurement', '')}".strip()[
+            :240
+        ]
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return "Не удалось прочитать датчик. Проверьте подключение Home Assistant."
+
+
+def backup(state):
+    dest = state / "domovoy-backups"
+    dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest) as tmp:
+        folder = Path(tmp)
+        db = state / "domovoy/notes.db"
+        if not db.exists():
+            raise FileNotFoundError("База заметок не найдена")
+        src = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+        out = sqlite3.connect(folder / "notes.db")
+        try:
+            src.backup(out)
+            if out.execute("pragma integrity_check").fetchone() != ("ok",):
+                raise ValueError("Ошибка проверки копии")
+        finally:
+            out.close()
+            src.close()
+        with zipfile.ZipFile(folder / "copy.zip", "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(folder / "notes.db", "domovoy/notes.db")
+            for item in [
+                "domovoy/panel.ini",
+                "domovoy-schedule/agenda.json",
+                "domovoy-schedule/timezone.env",
+            ]:
+                if (state / item).is_file():
+                    z.write(state / item, item)
+        with zipfile.ZipFile(folder / "copy.zip") as z:
+            if z.testzip():
+                raise ValueError("Ошибка архива")
+        name = time.strftime("domovoy-%Y%m%d-%H%M%S-") + folder.name[-6:] + ".zip"
+        (folder / "copy.zip").chmod(0o600)
+        (folder / "copy.zip").rename(dest / name)
+    return dest / name
+
+
+MEDIA = {
+    "пауза музыки": "Pause",
+    "поставь музыку на паузу": "Pause",
+    "продолжи музыку": "Play",
+    "следующий трек": "Next",
+    "предыдущий трек": "Previous",
+    "статус плеера": "Status",
+}
+
+
+def handle(s):
+    if s in MEDIA:
+        return media(MEDIA[s])
+    if s == "датчики" or s.startswith("датчик "):
+        return sensor(s[7:].strip())
+    if s == "команды" or s.startswith("команда "):
+        try:
+            commands = json.loads((CONFIG / "commands.json").read_text())
+            if not isinstance(commands, dict) or not all(
+                isinstance(x, str) for x in commands.values()
+            ):
+                raise ValueError
+            if s == "команды":
+                return ", ".join(commands) or "Команд нет."
+            return commands.get(s[8:].strip(), "Команда не найдена.")[:1500]
+        except (OSError, ValueError):
+            return "Добавьте собственные команды в commands.json."
+    return None

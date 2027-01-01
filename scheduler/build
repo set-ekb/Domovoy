@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+if [[ -x "$PWD/../toolchain/cargo/bin/cargo" ]]; then
+export RUSTUP_HOME="$PWD/../toolchain/rustup" CARGO_HOME="$PWD/../toolchain/cargo"
+export PATH="$CARGO_HOME/bin:$PATH"
+fi
+export CARGO_BUILD_JOBS=1
+exec cargo "$@"

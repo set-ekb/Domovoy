@@ -1,0 +1,14 @@
+[Unit]
+Description=Domovoy offline timers
+[Service]
+WorkingDirectory=%h/Work/domovoy
+ExecStart=%h/Work/domovoy/timer
+StateDirectory=domovoy-timers
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+[Install]
+WantedBy=default.target

@@ -1,0 +1,46 @@
+#!/usr/bin/python3 -I
+import datetime, json, os, pathlib, socket, sqlite3, sys, time
+os.umask(0o077)
+path = os.environ['XDG_RUNTIME_DIR'] + '/domovoy/core.sock'
+def serve():
+    db = sqlite3.connect(os.environ['STATE_DIRECTORY'] + '/notes.db')
+    db.execute('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, created TEXT, body TEXT)')
+    start = time.monotonic()
+    with socket.socket(socket.AF_UNIX) as server:
+        pathlib.Path(path).unlink(missing_ok=True)
+        server.bind(path)
+        server.listen(8)
+        while True:
+            peer,_ = server.accept()
+            with peer:
+                peer.settimeout(2)
+                try:
+                    cmd, value = json.loads(peer.makefile('rb').readline(32768))
+                    if not isinstance(value,str) or len(value)>2000:
+                        answer='Допустимо до 2000 символов'
+                    elif cmd=='status':
+                        n=db.execute('SELECT count(*) FROM notes').fetchone()[0]
+                        answer=f'Домовой работает {int(time.monotonic()-start)} с. Заметок — {n}'
+                    elif cmd=='add' and value.strip():
+                        with db:
+                            row=db.execute('INSERT INTO notes(created,body) VALUES(?,?)',(datetime.datetime.now().astimezone().isoformat(timespec="seconds"),value))
+                        answer=f'Записано №{row.lastrowid}'
+                    elif cmd=='find':
+                        rows=db.execute('SELECT id,created,body FROM notes ORDER BY id DESC')
+                        import itertools
+                        answer='\n'.join(itertools.islice((f'{i} {t} {b}' for i,t,b in rows if value.casefold() in b.casefold()),20)) or 'Нет заметок'
+                    else:
+                        answer='domovoy status | add ТЕКСТ | find [СЛОВО]'
+                    peer.sendall(answer.encode())
+                except (ValueError,OSError,TypeError):
+                    continue
+if __name__=='__main__':
+    cmd = sys.argv[1] if len(sys.argv)>1 else 'status'
+    if cmd=='serve':
+        serve()
+    else:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(5)
+            client.connect(path)
+            client.sendall((json.dumps([cmd,' '.join(sys.argv[2:])],ensure_ascii=False)+'\n').encode())
+            print(client.makefile('rb').read().decode())

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Домовой
+Comment=Голосовая станция, расписание и заметки
+Exec=/usr/bin/python3 @BASE@/panel.py
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;

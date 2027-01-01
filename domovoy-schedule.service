@@ -1,0 +1,18 @@
+[Unit]
+Description=Domovoy local schedule (YaJarvis)
+[Service]
+WorkingDirectory=%h/Work/domovoy
+ExecStart=%h/Work/domovoy/scheduler/target/release/domovoy-schedule
+EnvironmentFile=-%h/.local/state/domovoy-schedule/timezone.env
+RuntimeDirectory=domovoy-schedule
+RuntimeDirectoryMode=0700
+StateDirectory=domovoy-schedule
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Domovoy local notebook
+[Service]
+ExecStart=%h/Work/domovoy/domovoy serve
+RuntimeDirectory=domovoy
+RuntimeDirectoryMode=0700
+StateDirectory=domovoy
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=64M
+[Install]
+WantedBy=default.target
