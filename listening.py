@@ -2,16 +2,18 @@
 
 import json
 from pathlib import Path
+import synth
 from PySide6.QtCore import QObject, QProcess, Signal
 
 BASE = Path(__file__).resolve().parent
-VOICES = {"Обычный": "ru", "Низкий": "ru+m3", "Светлый": "ru+f3"}
+VOICES = {**synth.voices(), "Обычный": "ru", "Низкий": "ru+m3", "Светлый": "ru+f3"}
 
 
 class Listener(QObject):
     result = Signal(str, str)
     ready = Signal(str)
     hit = Signal()
+    decoding = Signal()
     failed = Signal()
 
     def __init__(self, parent):
@@ -19,6 +21,7 @@ class Listener(QObject):
         self.proc = None
         self.mode = "pause"
         self.identify = False
+        self.neural = False
         self.strict = False
         self.sample = None
         self.label = ""
@@ -34,7 +37,9 @@ class Listener(QObject):
             p.finished.connect(lambda *_: self.lost(p))
             p.errorOccurred.connect(lambda *_: self.lost(p))
             p.start(
-                str(BASE / ".venv/bin/python"), [str(BASE / "voice.py"), "--session"]
+                str(BASE / ".venv/bin/python"),
+                [str(BASE / "voice.py"), "--session"]
+                + (["--neural"] if self.neural else []),
             )
         if self.proc is None:
             return
@@ -63,6 +68,8 @@ class Listener(QObject):
                 mode = self.mode
                 if e["event"] == "listening":
                     self.ready.emit(mode)
+                elif e["event"] == "decoding":
+                    self.decoding.emit()
                 elif e["event"] == "hit" and mode == "probe":
                     self.hit.emit()
                 elif e["event"] == "result":

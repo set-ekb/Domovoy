@@ -44,3 +44,6 @@ __pycache__/
 /.graphify-venv/
 /graphify-out/
 /.graphify-cache/
+
+# Optional offline Russian speech models and runtime
+/.speech/

@@ -2,7 +2,6 @@ import ctypes as c, espeakng_loader as e, subprocess as sp, os, sys, json, threa
 from pathlib import Path
 
 os.chdir(Path(__file__).resolve().parent)
-model = None
 
 
 def speech(t, variant="ru"):
@@ -30,34 +29,51 @@ if "--speech" in sys.argv:
 
 
 def listen():
-    global model
-    import vosk
+    # Open the pipe before loading Vosk. Drain it immediately, even on a cold start.
+    import queue
 
-    vosk.SetLogLevel(-1)
-    if not model:
-        model = vosk.Model("vosk-model-small-ru-0.22")
-    rec = vosk.KaldiRecognizer(model, 16000)
+    chunks = queue.Queue(maxsize=102)
     with sp.Popen(
         ["pw-record", "--raw", "--rate=16000", "--channels=1", "--format=s16", "-"],
         stdout=sp.PIPE,
     ) as p:
+
+        def collect():
+            try:
+                for _ in range(100):
+                    chunk = p.stdout.read(3200)
+                    if not chunk:
+                        break
+                    chunks.put(chunk)
+            finally:
+                chunks.put(b"")
+
+        reader = threading.Thread(target=collect, daemon=True)
         timer = threading.Timer(10, p.terminate)
         timer.start()
+        reader.start()
         try:
+            first = chunks.get(timeout=11)
+            if not first:
+                raise RuntimeError("Нет входного звука")
             emit("Слушаю…")
-            for _ in range(90):
-                b = p.stdout.read(3200)
-                if not b:
-                    break
-                if rec.AcceptWaveform(b):
+            import vosk
+
+            vosk.SetLogLevel(-1)
+            rec = vosk.KaldiRecognizer(vosk.Model("vosk-model-small-ru-0.22"), 16000)
+            chunk = first
+            while chunk:
+                if rec.AcceptWaveform(chunk):
                     text = json.loads(rec.Result())["text"]
                     if text:
                         return text
+                chunk = chunks.get(timeout=11)
             return json.loads(rec.FinalResult())["text"]
         finally:
             timer.cancel()
             if p.poll() is None:
                 p.terminate()
+            reader.join(1)
 
 
 def emit(msg):
@@ -72,10 +88,11 @@ def session():
     """One warm model per explicitly enabled session. Pause closes the input device."""
     import select
     import time
-    import vosk
+    import ear
 
-    vosk.SetLogLevel(-1)
-    model = vosk.Model("vosk-model-small-ru-0.22")
+    neural = ear.Decoder() if "--neural" in sys.argv else None
+    model = None
+    utterance = None
     import speakers
     import wake
 
@@ -147,9 +164,10 @@ def session():
                     release()
                     carry = b""
                 gate = None
+                utterance = None
                 if mode == "quit":
                     return
-                if mode == "pause":
+                if mode in ("pause", "warm"):
                     continue
                 if mode not in ("hear", "wake", "barge", "enroll", "probe"):
                     raise ValueError("unknown mode")
@@ -157,7 +175,16 @@ def session():
                     mode == "hear" and command.get("identify")
                 )
                 key = mode, identify
-                if mode in ("wake", "barge", "probe"):
+                if neural and mode == "hear" and not identify:
+                    utterance = ear.Utterance()
+                if utterance is None and model is None:
+                    import vosk
+
+                    vosk.SetLogLevel(-1)
+                    model = vosk.Model("vosk-model-small-ru-0.22")
+                if utterance:
+                    rec = None
+                elif mode in ("wake", "barge", "probe"):
                     rec = keywords()
                 else:
                     if key not in recognizers:
@@ -172,9 +199,13 @@ def session():
                     rec = recognizers[key]
                     rec.Reset()
                 if carry:
-                    rec.AcceptWaveform(carry)
+                    if utterance:
+                        complete = utterance.feed(carry)
+                    else:
+                        rec.AcceptWaveform(carry)
+                        complete = False
                     carry = b""
-                    deadline = time.monotonic() + 12
+                    deadline = time.monotonic() + (0 if complete else 12)
                     event("listening")
                     continue
                 recorder = sp.Popen(
@@ -193,6 +224,22 @@ def session():
                 event("listening")
                 continue
             if not recorder:
+                continue
+            if utterance:
+                if available and time.monotonic() < deadline:
+                    audio = os.read(recorder.stdout.fileno(), 3200)
+                    if audio and not utterance.feed(audio):
+                        continue
+                    if not audio and recorder.wait() != 0:
+                        raise RuntimeError("audio unavailable")
+                release()
+                pcm = utterance.audio()
+                utterance = None
+                event("decoding")
+                text = neural.decode(pcm) if pcm else ""
+                pcm = b""
+                mode = "pause"
+                event("result", text)
                 continue
             if mode == "probe" and (not available or time.monotonic() >= deadline):
                 release()

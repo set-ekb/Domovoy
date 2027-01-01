@@ -46,14 +46,14 @@ def with_background(sample):
     return voice.tobytes()
 
 
-def simulate():
+def simulate(neural=False):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         fake = root / "pw-record"
         fake.write_text('#!/bin/sh\ncd "$(dirname "$0")"\ncat sample\nexec sleep 120\n')
         fake.chmod(0o700)
         proc = sp.Popen(
-            VOICE + ["--session"],
+            VOICE + ["--session"] + (["--neural"] if neural else []),
             env=dict(
                 os.environ,
                 PATH=directory + os.pathsep + os.environ["PATH"],
@@ -66,7 +66,9 @@ def simulate():
         serial = 0
 
         def get():
-            assert select.select([proc.stdout], [], [], 30)[0], "no recognition result"
+            assert select.select([proc.stdout], [], [], 55 if neural else 30)[0], (
+                "no recognition result"
+            )
             obj = json.loads(proc.stdout.readline())
             assert obj["id"] == serial, obj
             return obj
@@ -110,6 +112,8 @@ def simulate():
                 (root / "sample").rename(root / "used")
                 (root / "sample").write_bytes(bytes(32000))
                 command("hear", strict)
+                if neural:
+                    assert get()["event"] == "decoding"
                 heard = get()["text"]
                 print(
                     mode,
@@ -126,4 +130,6 @@ def simulate():
 
 
 if __name__ == "__main__":
-    simulate()
+    import sys
+
+    simulate("--neural" in sys.argv)

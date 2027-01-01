@@ -29,7 +29,7 @@ from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings, QElapsedTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from scene import Landscape, icon
 import bridge as b
-import listening, speakers
+import listening, speakers, ear, synth
 import vision, screen_view
 import library, maintenance, remote
 import services, desktop, weather, characters
@@ -164,11 +164,18 @@ class Station(QWidget):
         self.receiving = False
         self.relisten = False
         self.listener = listening.Listener(self)
+        self.single = False
+        self.listener.neural = ear.available() and self.config.value(
+            "enhancedInput", False, type=bool
+        )
+        self.listener.decoding.connect(lambda: self.caption.setText("Распознаю речь…"))
         self.enrolling = ""
         self.listener.ready.connect(self.hearing)
         self.listener.result.connect(self.heard)
         self.listener.failed.connect(self.audio_failed)
         self.voice_name = self.config.value("voice", "Обычный")
+        if self.voice_name not in listening.VOICES:
+            self.voice_name = "Обычный"
         self.provider = self.config.value("provider", "ChatGPT")
         self.zone = b.zone()
         self.key = None
@@ -481,6 +488,14 @@ class Station(QWidget):
         self.provider_box.activated.connect(self.change_provider)
         model_line.addWidget(self.provider_box, 1)
         opts.addLayout(model_line)
+        self.enhanced = QCheckBox("Улучшенное распознавание · Zipformer")
+        self.enhanced.setChecked(self.listener.neural)
+        self.enhanced.setToolTip(
+            "Прогревает русскую модель без записи звука. Для имени и меток говорящих остаётся Vosk."
+        )
+        self.enhanced.setVisible(ear.available())
+        self.enhanced.toggled.connect(self.switch_input)
+        opts.addWidget(self.enhanced)
         activation = row(8)
         self.strict = QCheckBox("Вызов «Привет, Домовой»")
         self.strict.setToolTip(
@@ -561,6 +576,8 @@ class Station(QWidget):
         main.addWidget(self.hint)
         self.select(0)
         self.idle()
+        if self.listener.neural and "--preview" not in sys.argv:
+            self.listener.request("warm")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1000)
@@ -970,6 +987,15 @@ class Station(QWidget):
             "Новый разговор", "Контекст вопросов очищен. Локальные заметки сохранены."
         )
 
+    def switch_input(self, enabled):
+        self.listener.close()
+        self.listener.neural = enabled
+        self.config.setValue("enhancedInput", enabled)
+        if self.waiting_name:
+            self.listener.request("wake")
+        elif enabled:
+            self.listener.request("warm")
+
     def change_voice(self, value):
         self.voice_name = value
         self.config.setValue("voice", value)
@@ -1200,6 +1226,16 @@ class Station(QWidget):
             self.live_start()
         elif mode == "barge" and self.handsfree:
             self.stop(relisten=text == "домовой")
+        elif mode == "hear" and self.single:
+            self.receiving = self.single = self.busy = False
+            if text:
+                self.start(text)
+            else:
+                self.dialog_left = 0
+                self.show_reply(
+                    "Не расслышал", "Скажи ещё раз, когда появится «Слушаю»."
+                )
+                self.idle()
         elif mode == "hear" and self.handsfree:
             self.receiving = False
             value = desktop.normalize(text)
@@ -1231,6 +1267,17 @@ class Station(QWidget):
         self.idle()
 
     def audio_failed(self):
+        if self.listener.neural:
+            self.listener.neural = False
+            self.enhanced.blockSignals(True)
+            self.enhanced.setChecked(False)
+            self.enhanced.blockSignals(False)
+        if self.single:
+            self.single = self.receiving = self.busy = False
+            self.dialog_left = 0
+            self.enable_buttons(True)
+            self.mic.setText("  Говорить")
+            self.mic.setIcon(icon("mic", "#2b190d"))
         if self.enrolling:
             self.enrolling = ""
             self.idle()
@@ -1252,6 +1299,7 @@ class Station(QWidget):
             self.send,
             self.probe,
             self.screen_button,
+            self.enhanced,
         ):
             control.setEnabled(enabled)
 
@@ -1407,6 +1455,7 @@ class Station(QWidget):
 
     def stop(self, relisten=False):
         self.relisten = relisten
+        self.single = False
         self.enrolling = ""
         waiting = self.receiving
         self.receiving = False
@@ -1467,6 +1516,8 @@ class Station(QWidget):
         self.handsfree = False
         if self.waiting_name:
             self.listener.request("wake")
+        elif self.listener.neural and self.listener.proc:
+            self.listener.request("pause")
         else:
             self.listener.close()
         if (
@@ -1511,6 +1562,10 @@ class Station(QWidget):
                 text
                 or ("" if 0 < self.dialog_left < 3 else "Дождись надписи «Слушаю»"),
             )
+        if not text and image is None and self.listener.neural:
+            self.receiving = self.single = True
+            self.listener.request("hear")
+            return
         threading.Thread(target=self.run, args=(text, image), daemon=True).start()
 
     def run(self, text, image=None):
@@ -1561,7 +1616,7 @@ class Station(QWidget):
                 image = None
             else:
                 if not text:
-                    text = json.loads(child(voice + ["--listen"], 15, listen=True))[
+                    text = json.loads(child(voice + ["--listen"], 35, listen=True))[
                         "text"
                     ]
                     if not text:
@@ -1641,25 +1696,38 @@ class Station(QWidget):
                 return
             self.notice.emit(src, answer)
             if self.speak:
-                pcm = child(
-                    voice + ["--speech", listening.VOICES.get(self.voice_name, "ru")],
-                    15,
-                    answer[:500].encode(),
-                )
-                self.notice.emit("Озвучиваю", "")
-                child(
-                    [
-                        "pw-play",
-                        "--raw",
-                        "--rate=22050",
-                        "--channels=1",
-                        "--format=s16",
-                        "--volume=0.45",
-                        "-",
-                    ],
-                    70,
-                    pcm,
-                )
+                engine = listening.VOICES.get(self.voice_name, "ru")
+                if engine in ("piper", "rhvoice"):
+                    executable = (
+                        str(synth.PIPER) if engine == "piper" else sys.executable
+                    )
+                    self.notice.emit("Озвучиваю", "")
+                    child(
+                        [executable, "-B", str(b.BASE / "synth.py"), "--play", engine],
+                        155,
+                        answer[:500].encode(),
+                    )
+                else:
+                    pcm = child(
+                        voice
+                        + ["--speech", listening.VOICES.get(self.voice_name, "ru")],
+                        15,
+                        answer[:500].encode(),
+                    )
+                    self.notice.emit("Озвучиваю", "")
+                    child(
+                        [
+                            "pw-play",
+                            "--raw",
+                            "--rate=22050",
+                            "--channels=1",
+                            "--format=s16",
+                            "--volume=0.45",
+                            "-",
+                        ],
+                        70,
+                        pcm,
+                    )
                 if not self.cancel.is_set():
                     self.notice.emit(src, "")
         except Exception as ex:
