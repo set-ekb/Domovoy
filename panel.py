@@ -887,6 +887,21 @@ class Station(QWidget):
         qr.setAlignment(Qt.AlignCenter)
         panel.addWidget(qr)
         server = None
+        shown = None
+        decision = row()
+        def decide(accept):
+            if server and shown and server.pairing.decide(shown, accept):
+                allow.hide()
+                deny.hide()
+                link.setText("Подключение разрешено" if accept else "Запрос отклонён")
+
+        allow = button("Код совпадает", lambda: decide(True), style="primary")
+        deny = button("Отклонить", lambda: decide(False))
+        for control in (allow, deny):
+            control.setAutoDefault(False)
+            control.hide()
+            decision.addWidget(control)
+        panel.addLayout(decision)
         timeout = QTimer(dialog)
         timeout.setSingleShot(True)
         timeout.timeout.connect(dialog.reject)
@@ -919,16 +934,20 @@ class Station(QWidget):
                     raise ValueError
                 qr.setPixmap(img)
                 info.setText(
-                    "Подключись к тому же доверенному Wi-Fi. Открой камеру, отсканируй QR-код и нажми «Проверить связь с экраном». HTTP без шифрования. Закрытие окна отключит пульт."
+                    "Сканируй QR-код в том же домашнем Wi-Fi. Сверь шесть цифр на телефоне и телевизоре. Разреши доступ только при совпадении. HTTP без шифрования."
                 )
                 start.hide()
                 titles.hide()
                 def tick():
+                    nonlocal shown
                     playlist.refresh(self.library)
                     left = max(0, timeout.remainingTime() // 1000)
-                    link.setText(server.status() + "   ·   " + dur(left))
-                    qr.setVisible(server.last_seen is None or code.isChecked())
-                    code.setVisible(server.last_seen is not None)
+                    shown = server.pairing.challenge()
+                    for control in (allow, deny):
+                        control.setVisible(bool(shown))
+                    state = "Сверь код   " + shown[1] if shown else server.status()
+                    link.setText(state + "   ·   " + dur(left))
+                    qr.setVisible(not shown and not server.pairing.approved)
 
                 progress.timeout.connect(tick)
                 progress.start(1000)
@@ -942,9 +961,6 @@ class Station(QWidget):
                     "Не удалось открыть пульт. Проверь сеть и наличие qrencode."
                 )
 
-        code = QCheckBox("Снова показать QR-код")
-        code.hide()
-        panel.addWidget(code)
         start = button("Включить на 15 минут", launch)
         panel.addWidget(start)
         panel.addWidget(button("Закрыть", dialog.reject))

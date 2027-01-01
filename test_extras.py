@@ -55,9 +55,9 @@ class Extras(unittest.TestCase):
         self.addCleanup(remote.close, srv)
         u = urllib.parse.urlsplit(url)
 
-        def fetch(path, verb="GET", key=u.fragment, origin="http://" + u.netloc):
+        def fetch(path, verb="GET", key=u.fragment, origin="http://" + u.netloc, phone="a"*32):
             c = http.client.HTTPConnection(u.netloc, timeout=3)
-            c.request(verb, path, headers={"X-Domovoy": key, "Origin": origin})
+            c.request(verb, path, headers={"X-Domovoy": key, "Origin": origin, "X-Phone":phone})
             r = c.getresponse()
             result = (r.status, r.read())
             c.close()
@@ -65,14 +65,28 @@ class Extras(unittest.TestCase):
 
         self.assertNotIn(u.fragment.encode(), fetch("/")[1])
         self.assertEqual(fetch("/info", key="no")[0], 403)
+        self.assertEqual(fetch("/pair", "POST", key="bad")[0], 403)
+        self.assertEqual(fetch("/pair", "POST", origin="http://other.test")[0], 403)
+        self.assertEqual(fetch("/pair", "POST", phone="")[0], 403)
+        self.assertIsNone(srv.pairing.challenge())
+        code=json.loads(fetch("/pair","POST")[1])["code"]
+        self.assertRegex(code,r"^\d{6}$")
+        self.assertEqual(fetch("/info")[0],403)
+        self.assertEqual(fetch("/play","POST")[0],403)
+        shown=srv.pairing.challenge()
+        self.assertEqual(shown[1],code)
+        self.assertTrue(srv.pairing.decide(shown, True))
+        self.assertEqual(fetch("/info",phone="b"*32)[0],403)
+        self.assertEqual(fetch("/pair","POST",phone="b"*32)[0],403)
+        self.assertTrue(json.loads(fetch("/pair","POST")[1])["ready"])
         self.assertEqual(fetch("/notes")[0], 403)
         self.assertEqual(fetch("/power", "POST")[0], 403)
         self.assertEqual(fetch("/next", "POST", origin="http://other.test")[0], 403)
-        self.assertIn("Жду", srv.status())
+        self.assertEqual(srv.status(), "Подключение разрешено")
         self.assertEqual(fetch("/ping", "POST", key="bad")[0], 403)
         self.assertEqual(fetch("/ping", "POST", origin="http://other.test")[0], 403)
         self.assertEqual(fetch("/ping")[0], 403)
-        self.assertIn("Жду", srv.status())
+        self.assertEqual(srv.status(), "Подключение разрешено")
         self.assertEqual(fetch("/info")[0], 200)
         self.assertEqual(srv.status(), "Телефон на связи")
         self.assertEqual(fetch("/ping", "POST")[0], 204)
@@ -101,18 +115,42 @@ class PhoneQueue(unittest.TestCase):
         )
         self.addCleanup(remote.close, srv)
         self.url = urllib.parse.urlsplit(url)
+        if lifetime:
+            self.assertEqual(self.fetch("/queue")[0],403)
+            self.assertEqual(self.fetch("/pair","POST")[0],200)
+            self.assertTrue(srv.pairing.decide(srv.pairing.challenge(),True))
 
     def fetch(self, path, method="GET", *, valid=True, local=True):
         c = http.client.HTTPConnection(self.url.netloc, timeout=3)
         try:
             c.request(method, path, headers={
                 "X-Domovoy": self.url.fragment if valid else "",
+                "X-Phone":"b"*32,
                 "Origin": "http://" + self.url.netloc if local else "http://other.test",
             })
             answer = c.getresponse()
             return answer.status, answer.read()
         finally:
             c.close()
+
+    def test_expire_and_deny(self):
+        with patch.object(remote.time,"monotonic",return_value=5) as clock:
+            p=remote.Pairing(300)
+            self.assertIsNotNone(p.request("a"*32))
+            shown=p.challenge()
+            self.assertIsNone(p.request("b"*32))
+            clock.return_value=100
+            self.assertIsNone(p.challenge())
+            self.assertIsNone(p.request("a"*32))
+            self.assertIsNotNone(p.request("b"*32))
+            self.assertFalse(p.decide(shown,True))
+            self.assertTrue(p.decide(p.challenge(),False))
+            self.assertIsNone(p.request("b"*32))
+            self.assertFalse(p.allows("b"*32))
+            self.assertIsNotNone(p.request("c"*32))
+            self.assertTrue(p.decide(p.challenge(),True))
+            clock.return_value=301
+            self.assertFalse(p.allows("c"*32))
 
     def test_private(self):
         self.connect()

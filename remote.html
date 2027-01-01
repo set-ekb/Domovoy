@@ -44,6 +44,10 @@ meter{width:100%;height:14px;accent-color:#8bcfc1}
 footer{margin-top:18px;color:#9ea1b2;font-size:13px}
 </style>
 <header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой<span id="link">Подключаюсь…</span></header>
+<article id="pair" role="status"><b id="prompt">Подключаюсь к станции…</b>
+<div id="code" style="font-size:46px;font-weight:700;letter-spacing:.14em;font-variant-numeric:tabular-nums"></div>
+<p id="help">Проверь, что телефон и станция подключены к одной сети.</p></article>
+<main id="control" hidden>
 <button id="ping" data-op="ping" disabled style="margin-top:14px;width:100%">Проверить связь с экраном</button>
 <small id="pong" role="status"></small>
 <article><time>– –</time><p id="weather">Получаю прогноз…</p><p id="tomorrow"></p></article>
@@ -66,9 +70,19 @@ footer{margin-top:18px;color:#9ea1b2;font-size:13px}
 <small id="disk"></small>
 </section>
 <section id="counts" aria-label="События расписания"><div><b id="timer">—</b>Таймеры</div><div><b id="alarm">—</b>Будильники</div><div><b id="reminder">—</b>Напоминания</div></section>
+</main>
 <footer>Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
 <script>
-const key=location.hash.slice(1), el=id=>document.getElementById(id), samples=[];
+const el=id=>document.getElementById(id), samples=[];
+let key=location.hash.slice(1), client='', paired=false;
+try{
+  const saved=JSON.parse(sessionStorage.getItem('pair')||'null');
+  if(saved&&(!key||saved.key===key)){key=saved.key;client=saved.client}
+}catch{}
+if(!client)client=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+if(key){
+  try{sessionStorage.setItem('pair',JSON.stringify({key,client}))}catch{}
+}
 history.replaceState(null,'','/');
 const buttons=Array.from(document.querySelectorAll('[data-op]'));
 let tracks=null, current=-1, online=false;
@@ -137,10 +151,10 @@ function show(d){
   if(d.media)player(d.media);
 }
 async function request(op,method='GET'){
-  const r=await fetch('/'+op,{method,headers:{'X-Domovoy':key},cache:'no-store',signal:AbortSignal.timeout(4500)});
+  const r=await fetch('/'+op,{method,headers:{'X-Domovoy':key,'X-Phone':client},cache:'no-store',signal:AbortSignal.timeout(4500)});
   if(r.status===403)closed=true;
   if(!r.ok)throw Error();
-  if(method==='GET')return r.json();
+  if(method==='GET'||op==='pair')return r.json();
 }
 function controls(enabled){
   online=enabled;
@@ -148,6 +162,14 @@ function controls(enabled){
   el('tracks').querySelectorAll('button').forEach(b=>b.disabled=!enabled);
 }
 function offline(){
+  if(closed||!paired){
+    el('pair').hidden=false;
+    el('control').hidden=true;
+    el('code').textContent='';
+    el('prompt').textContent=closed?'Доступ закрыт':'Нет связи';
+    el('help').textContent=closed?'Открой новый пульт на станции и отсканируй QR-код.':'Проверь домашний Wi-Fi. Подключусь повторно.';
+    if(closed){try{sessionStorage.removeItem('pair')}catch{}}
+  }
   el('link').textContent=closed?'Сеанс завершён':'Нет связи';
   el('notice').textContent='Проверь пульт на станции.';
   el('pong').textContent='';
@@ -181,6 +203,22 @@ async function refresh(){
   if(closed||reading||busy||document.hidden)return;
   reading=true;
   try{
+    if(!paired){
+      if(!key){closed=true;offline();return}
+      const answer=await request('pair','POST');
+      if(closed)return;
+      if(!answer.ready){
+        el('link').textContent='Сопряжение';
+        el('prompt').textContent='Сверь код с телевизором';
+        el('code').textContent=answer.code;
+        el('help').textContent='Если цифры совпадают, нажми «Код совпадает» на мини-ПК. На подтверждение есть 90 секунд.';
+        return;
+      }
+      paired=true;
+      el('code').textContent='';
+      el('pair').hidden=true;
+      el('control').hidden=false;
+    }
     if(!tracks){
       const list=await request('queue');
       if(closed)return;
@@ -198,6 +236,10 @@ async function refresh(){
 buttons.forEach(b=>b.onclick=()=>command(b.dataset.op));
 refresh();
 setInterval(refresh,5000);
+const pairingTimer=setInterval(()=>{
+  if(paired||closed)clearInterval(pairingTimer);
+  else refresh();
+},1500);
 setTimeout(()=>{closed=true;offline()},900000);
 document.addEventListener('visibilitychange',refresh);
 </script>

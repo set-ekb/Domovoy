@@ -65,12 +65,72 @@ def address():
     raise OSError("Нет локального адреса")
 
 
+class Pairing:
+    """One approved browser per QR session. Only the local UI can decide."""
+
+    def __init__(self, expires):
+        self.expires = expires
+        self.lock = threading.Lock()
+        self.pending = None
+        self.code = None
+        self.until = 0
+        self.approved = None
+        self.rejected = set()
+
+    def _expire(self):
+        if self.pending and time.monotonic() >= self.until:
+            self.rejected.add(self.pending)
+            self.pending = self.code = None
+
+    def request(self, client):
+        if not re.fullmatch(r"[0-9a-f]{32}", client):
+            return None
+        with self.lock:
+            self._expire()
+            if time.monotonic() >= self.expires or client in self.rejected:
+                return None
+            if self.approved:
+                return {"ready": True} if secrets.compare_digest(self.approved, client) else None
+            if not self.pending and len(self.rejected) < 12:
+                self.pending = client
+                self.until = min(self.expires, time.monotonic() + 90)
+                self.code = f"{secrets.randbelow(1000000):06d}"
+            if self.pending != client:
+                return None
+            return {"ready": False, "code": self.code}
+
+    def challenge(self):
+        with self.lock:
+            self._expire()
+            return (self.pending, self.code) if self.pending else None
+
+    def decide(self, shown, accept):
+        with self.lock:
+            self._expire()
+            if not self.pending or shown != (self.pending, self.code):
+                return False
+            if accept:
+                self.approved = self.pending
+            else:
+                self.rejected.add(self.pending)
+            self.pending = self.code = None
+            return True
+
+    def allows(self, client):
+        with self.lock:
+            return bool(self.approved and client.isascii()
+                        and time.monotonic() < self.expires
+                        and secrets.compare_digest(self.approved, client))
+
+
 class PhoneServer(HTTPServer):
     last_seen = None
     last_ping = None
 
     def status(self):
         now = time.monotonic()
+        if self.pairing.approved and self.last_seen is None:
+            return "Подключение разрешено"
         if self.last_ping is not None and now - self.last_ping < 8:
             return "Сигнал с телефона получен"
         if self.last_seen is None:
@@ -110,16 +170,19 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
         def allowed(self):
             return self.headers.get("Host") == authority and time.monotonic() < expires
 
-        def authenticated(self):
+        def valid_link(self):
             raw = self.headers.get("X-Domovoy", "")
             return self.allowed() and raw.isascii() and secrets.compare_digest(key, raw)
+
+        def paired(self):
+            return self.server.pairing.allows(self.headers.get("X-Phone", ""))
 
         def do_GET(self):
             if not self.allowed():
                 return self.reply(403)
             if self.path == "/":
                 return self.reply(200, page, "text/html")
-            if not self.authenticated():
+            if not self.valid_link() or not self.paired():
                 return self.reply(403)
             if self.path == "/info":
                 data = dict(info())
@@ -134,9 +197,16 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
 
         def do_POST(self):
             if (
-                not self.authenticated()
+                not self.valid_link()
                 or self.headers.get("Origin") != "http://" + authority
             ):
+                return self.reply(403)
+            if self.path == "/pair":
+                reply = self.server.pairing.request(self.headers.get("X-Phone", ""))
+                if not reply:
+                    return self.reply(403)
+                return self.reply(200, json.dumps(reply).encode())
+            if not self.paired():
                 return self.reply(403)
             if self.path == "/ping":
                 self.server.last_ping = self.server.last_seen = time.monotonic()
@@ -154,6 +224,7 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
             self.reply(403)
 
     server = PhoneServer((host, 0), Request)
+    server.pairing = Pairing(expires)
     authority = f"{host}:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, args=(0.15,), daemon=True)
     thread.start()
