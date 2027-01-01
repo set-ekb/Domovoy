@@ -30,6 +30,7 @@ from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from scene import Landscape, icon
 import bridge as b
 import listening, speakers
+import vision, screen_view
 import library, maintenance, remote
 import services, desktop, weather, characters
 from zoneinfo import ZoneInfo
@@ -178,6 +179,7 @@ class Station(QWidget):
         self.cancel = threading.Event()
         self.tab = 0
         self.pending = None
+        self.pending_frame = None
         self.notice.connect(self.show_reply)
         self.power_requested.connect(self.confirm_power)
         self.weather_requested.connect(self.open_forecast)
@@ -511,7 +513,7 @@ class Station(QWidget):
         self.check.toggled.connect(self.toggle_cloud)
         opts.addWidget(self.check)
         info = label(
-            "Облако получает вопрос, стиль, до четырёх пар реплик и при необходимости справку Omarchy. Заметки и звук остаются на NUC.",
+            "Облако получает вопрос, стиль, до четырёх пар реплик и при необходимости справку Omarchy. Снимок экрана можно отправить отдельно после предпросмотра. Заметки и звук остаются на NUC.",
             17,
             "#c7c8d3",
         )
@@ -540,6 +542,12 @@ class Station(QWidget):
         self.entry.setPlaceholderText("Спроси Домового…")
         self.entry.setMinimumHeight(58)
         bottom.addWidget(self.entry, 1)
+        self.screen_button = button(
+            "", lambda: self.start(vision.DEFAULT), "screen", "square"
+        )
+        self.screen_button.setToolTip("Снимок экрана и вопрос о нём  ·  F6")
+        self.screen_button.setAccessibleName("Снимок экрана")
+        bottom.addWidget(self.screen_button)
         self.send = button("", self.submit, "send", "square")
         self.send.setToolTip("Отправить")
         self.send.setAccessibleName("Отправить")
@@ -560,6 +568,7 @@ class Station(QWidget):
         for key, fn in [
             ("F8", self.toggle_weather),
             ("F4", self.talk),
+            ("F6", self.screen_button.click),
             ("Escape", self.escape),
             ("F11", self.full),
         ]:
@@ -1242,6 +1251,7 @@ class Station(QWidget):
             self.wake,
             self.send,
             self.probe,
+            self.screen_button,
         ):
             control.setEnabled(enabled)
 
@@ -1267,7 +1277,7 @@ class Station(QWidget):
                 if self.cloud
                 else "Без облака"
             )
-            + "     ·     F4  Микрофон     ·     F11  Во весь экран"
+            + "     ·     F4  Микрофон   ·   F6  Снимок   ·   F11  Во весь экран"
         )
 
     def toggle_speech(self):
@@ -1415,7 +1425,32 @@ class Station(QWidget):
         if waiting:
             self.idle()
 
+    def review_frame(self, frame, prompt):
+        dlg = None
+        try:
+            dlg = screen_view.Preview(self, frame, prompt, self.provider, self.cloud)
+            if (
+                dlg.exec() == QDialog.Accepted
+                and dlg.result_frame
+                and self.cloud
+                and not self.cancel.is_set()
+            ):
+                self.busy = False
+                self.start(*dlg.result_frame)
+                return True
+            self.caption.setText("Снимок не отправлен")
+        except (ValueError, RuntimeError):
+            self.show_reply("Снимок недоступен", "Попробуй ещё раз.")
+        finally:
+            if dlg:
+                dlg.deleteLater()
+        return False
+
     def idle(self):
+        pending, self.pending_frame = self.pending_frame, None
+        if pending is not None and not self.cancel.is_set() and self.isVisible():
+            if self.review_frame(*pending):
+                return
         self.receiving = False
         self.update_profile()
         self.busy = False
@@ -1449,10 +1484,12 @@ class Station(QWidget):
         self.set_hint()
         self.refresh()
 
-    def start(self, text):
+    def start(self, text, image=None):
         if self.busy:
             return
-        self.select(0)
+        capture = image is None and vision.question(text)
+        if not capture:
+            self.select(0)
         self.cancel.clear()
         self.busy = True
         self.enable_buttons(False)
@@ -1464,13 +1501,19 @@ class Station(QWidget):
             self.hint.setText(
                 f"Диалог   ·   Реплика {4 - self.dialog_left} из 3   ·   Esc — завершить"
             )
-        self.show_reply(
-            "Обрабатываю…" if text else "Загружаю распознавание…",
-            text or ("" if 0 < self.dialog_left < 3 else "Дождись надписи «Слушаю»"),
-        )
-        threading.Thread(target=self.run, args=(text,), daemon=True).start()
+        if not capture:
+            self.show_reply(
+                "Изучаю снимок…"
+                if image is not None
+                else "Обрабатываю…"
+                if text
+                else "Загружаю распознавание…",
+                text
+                or ("" if 0 < self.dialog_left < 3 else "Дождись надписи «Слушаю»"),
+            )
+        threading.Thread(target=self.run, args=(text, image), daemon=True).start()
 
-    def run(self, text):
+    def run(self, text, image=None):
         voice = [str(b.BASE / ".venv/bin/python"), "voice.py"]
 
         def child(args, timeout, data=None, listen=False):
@@ -1511,71 +1554,89 @@ class Station(QWidget):
                 self.process = None
 
         try:
-            if not text:
-                text = json.loads(child(voice + ["--listen"], 15, listen=True))["text"]
-                if not text:
-                    raise RuntimeError("Не расслышал. Попробуй ещё раз.")
-            if self.cancel.is_set():
-                return
-            self.notice.emit("Думаю…", text)
-            if self.dialog_left:
-                self.dialog_left -= 1
-                if text.lower().strip(" .!?") in (
-                    "стоп",
-                    "хватит",
-                    "отмена",
-                    "заверши разговор",
-                    "новый разговор",
-                    "забудь разговор",
-                    "очисти диалог",
-                ):
-                    self.conversation.clear()
-                    self.dialog_left = 0
-                    self.notice.emit("Диалог завершён", "Контекст очищен.")
-                    return
-            phrase = desktop.normalize(text)
-            if phrase in ("открой медиатеку", "медиатека"):
-                self.dialog_left = 0
-                self.handsfree = False
-                self.page_requested.emit(6)
-                self.notice.emit("Медиатека", "Управляй очередью кнопками или голосом.")
-                return
-            if phrase in (
-                "играй из медиатеки",
-                "пауза медиатеки",
-                "следующая запись",
-                "предыдущая запись",
-                "останови медиатеку",
-            ):
-                self.media_requested.emit(
-                    {
-                        "играй из медиатеки": "Play",
-                        "пауза медиатеки": "Pause",
-                        "следующая запись": "Next",
-                        "предыдущая запись": "Previous",
-                        "останови медиатеку": "Stop",
-                    }[phrase]
+            if image is not None:
+                src, answer = vision.describe(
+                    text, image, self.provider, child, cloud=self.cloud
                 )
-                self.notice.emit("Медиатека", "Команда передана локальному плееру.")
-                return
-            action = desktop.POWER.get(desktop.normalize(text))
-            if action:
-                self.handsfree = False
-                self.dialog_left = 0
-                self.power_requested.emit(action)
-                return
-            if desktop.normalize(text) in (
-                "покажи погоду",
-                "открой погоду",
-                "покажи прогноз",
-            ):
-                self.dialog_left = 0
-                self.handsfree = False
-                self.weather_requested.emit()
-                return
-            src, answer = b.ask(
-                text, self.cloud, child, self.conversation, self.provider
-            )
+                image = None
+            else:
+                if not text:
+                    text = json.loads(child(voice + ["--listen"], 15, listen=True))[
+                        "text"
+                    ]
+                    if not text:
+                        raise RuntimeError("Не расслышал. Попробуй ещё раз.")
+                if self.cancel.is_set():
+                    return
+                prompt = vision.question(text)
+                if prompt:
+                    self.dialog_left = 0
+                    self.handsfree = False
+                    frame = vision.capture()
+                    if not self.cancel.is_set():
+                        self.pending_frame = (frame, prompt)
+                    return
+                self.notice.emit("Думаю…", text)
+                if self.dialog_left:
+                    self.dialog_left -= 1
+                    if text.lower().strip(" .!?") in (
+                        "стоп",
+                        "хватит",
+                        "отмена",
+                        "заверши разговор",
+                        "новый разговор",
+                        "забудь разговор",
+                        "очисти диалог",
+                    ):
+                        self.conversation.clear()
+                        self.dialog_left = 0
+                        self.notice.emit("Диалог завершён", "Контекст очищен.")
+                        return
+                phrase = desktop.normalize(text)
+                if phrase in ("открой медиатеку", "медиатека"):
+                    self.dialog_left = 0
+                    self.handsfree = False
+                    self.page_requested.emit(6)
+                    self.notice.emit(
+                        "Медиатека", "Управляй очередью кнопками или голосом."
+                    )
+                    return
+                if phrase in (
+                    "играй из медиатеки",
+                    "пауза медиатеки",
+                    "следующая запись",
+                    "предыдущая запись",
+                    "останови медиатеку",
+                ):
+                    self.media_requested.emit(
+                        {
+                            "играй из медиатеки": "Play",
+                            "пауза медиатеки": "Pause",
+                            "следующая запись": "Next",
+                            "предыдущая запись": "Previous",
+                            "останови медиатеку": "Stop",
+                        }[phrase]
+                    )
+                    self.notice.emit("Медиатека", "Команда передана локальному плееру.")
+                    return
+                action = desktop.POWER.get(desktop.normalize(text))
+                if action:
+                    self.handsfree = False
+                    self.dialog_left = 0
+                    self.power_requested.emit(action)
+                    return
+                if desktop.normalize(text) in (
+                    "покажи погоду",
+                    "открой погоду",
+                    "покажи прогноз",
+                ):
+                    self.dialog_left = 0
+                    self.handsfree = False
+                    self.weather_requested.emit()
+                    return
+                src, answer = b.ask(
+                    text, self.cloud, child, self.conversation, self.provider
+                )
             if self.cancel.is_set():
                 return
             self.notice.emit(src, answer)

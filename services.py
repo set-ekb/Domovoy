@@ -1,5 +1,6 @@
 """Opt-in station services. No background network access or executable plug-ins."""
 
+import base64
 import collections
 import json
 import os
@@ -247,17 +248,27 @@ def post(url, headers, body, timeout):
         return json.loads(res.read(262144))
 
 
-def gemini(prompt):
+def gemini(prompt, image=None):
     cfg = gemini_settings()
     if not cfg:
         raise ValueError("Проверь gemini.json, модель и ключ API.")
+    parts = [{"text": prompt}]
+    if image:
+        parts.append(
+            {
+                "inlineData": {
+                    "mimeType": "image/png",
+                    "data": base64.b64encode(image).decode("ascii"),
+                }
+            }
+        )
     try:
         data = post(
             "https://generativelanguage.googleapis.com/v1beta/models/"
             + cfg["model"]
             + ":generateContent",
             {"x-goog-api-key": cfg["key"]},
-            {"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+            {"contents": [{"role": "user", "parts": parts}]},
             25,
         )
         parts = data["candidates"][0]["content"]["parts"]
