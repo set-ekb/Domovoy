@@ -108,7 +108,10 @@ def session():
 
     def keywords():
         nonlocal gate
-        gate = wake.Gate(mode, command.get("strict", False))
+        keyword = wake.name(command.get("keyword", wake.SHORT))
+        if keyword != wake.SHORT and model.vosk_model_find_word(keyword) < 0:
+            raise ValueError("Нет имени в словаре Vosk")
+        gate = wake.Gate(mode, command.get("strict", False), keyword)
         engine = vosk.KaldiRecognizer(
             model, 16000, json.dumps(gate.words, ensure_ascii=False)
         )

@@ -1,6 +1,7 @@
 """Opt-in station services. No background network access or executable plug-ins."""
 
 import base64
+import lights
 import collections
 import json
 import os
@@ -23,6 +24,8 @@ class Conversation:
         self.clock = clock
         self.guard = threading.Lock()
         self.turns = collections.deque(maxlen=4)
+        self.auto_recaps = False
+        self.previous_reply = None
         self.expires = 0
         self.generation = 0
         self.topic = None
@@ -31,8 +34,23 @@ class Conversation:
     def clear(self):
         with self.guard:
             self.turns.clear()
-            self.topic = None
+            self.topic = self.previous_reply = None
             self.generation += 1
+
+    def repeat(self, version):
+        with self.guard:
+            if (
+                version == self.generation
+                and self.previous_reply
+                and self.clock() < self.previous_reply[0]
+            ):
+                return self.previous_reply[1]
+            return "Пока нечего повторить."
+
+    def remember_reply(self, version, text):
+        with self.guard:
+            if version == self.generation:
+                self.previous_reply = (self.clock() + 120, text)
 
     def take_topic(self, version):
         """Keep a local follow-up only for the very next request, outside cloud history."""
@@ -61,6 +79,7 @@ class Conversation:
             if version == self.generation:
                 self.turns.append({"question": text[:700], "answer": answer[:900]})
                 self.expires = self.clock() + 300
+                return self.auto_recaps
 
 
 def media(action):
@@ -279,12 +298,38 @@ def gemini(prompt, image=None):
         raise RuntimeError("Gemini недоступен") from None
 
 
-def home_action(text):
-    """Local allowlist. Only named lamps and explicitly registered scenes."""
-    m = re.fullmatch(
-        r"(включи свет|выключи свет|сценарий дома|запусти сцену)(?: в)? (.+)", text
-    )
-    if not m:
+def lamp_status(url, headers, ids):
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    end = time.monotonic() + 5
+    states = []
+    for entity in ids:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        request = urllib.request.Request(url + "/api/states/" + entity, headers=headers)
+        with op.open(request, timeout=min(remaining, 3)) as response:
+            item = json.loads(response.read(65536))
+        if item["entity_id"] != entity or item["state"] not in ("on", "off"):
+            return "Нет актуального состояния всех ламп."
+        states.append(item)
+    if len(states) > 1:
+        n = sum(x["state"] == "on" for x in states)
+        return f"Включено ламп — {n} из {len(states)}."
+    if states[0]["state"] == "off":
+        return "Свет выключен."
+    level = states[0].get("attributes", {}).get("brightness")
+    if type(level) in (float, int) and 0 <= level <= 255:
+        return f"Свет включён. Яркость {round(level * 100 / 255)}%."
+    return "Свет включён."
+
+
+def home_action(text, previous=None, remember=None):
+    """Allow only named lights and explicitly registered scenes."""
+    try:
+        request = lights.parse(text, previous)
+    except ValueError:
+        return "Укажи яркость от нуля до ста процентов."
+    if request is None:
         return None
     try:
         cfg = private_json("home.json")
@@ -297,29 +342,59 @@ def home_action(text):
             or url.path not in ("", "/")
             or url.query
             or url.fragment
+            or not cfg["token"]
         ):
             raise ValueError
-        scene = m[1] in ("сценарий дома", "запусти сцену")
+        root = cfg["url"].rstrip("/")
+        headers = {"Authorization": "Bearer " + cfg["token"]}
+        scene = request.action == "scene"
         domain = "scene" if scene else "light"
-        action = "turn_off" if m[1] == "выключи свет" else "turn_on"
-        alias = m[2]
-        ids = cfg.get("scenes" if scene else "lights", {}).get(alias)
-        if not ids:
+        mapping = cfg.get("scenes" if scene else "lights", {})
+        if request.action == "list":
+            return (
+                "Комнаты — "
+                + (", ".join(mapping) or "нет")
+                + ". Сцены — "
+                + (", ".join(cfg.get("scenes", {})) or "нет")
+                + "."
+            )
+        if not request.room and not scene:
+            if not mapping:
+                return "В home.json нет разрешённых ламп."
+            if remember:
+                remember(request)
+            return "В какой комнате? " + ", ".join(mapping) + "."
+        names = [
+            key for key in mapping if key.casefold().replace("ё", "е") == request.room
+        ]
+        if len(names) != 1:
             return "Такой комнаты или сцены нет в списке разрешённых."
+        alias = names[0]
+        ids = mapping[alias]
         if isinstance(ids, str):
             ids = [ids]
         if (
             not isinstance(ids, list)
             or not 1 <= len(ids) <= 32
-            or not all(re.fullmatch(domain + r"\.[a-z0-9_]+", x) for x in ids)
+            or not all(
+                isinstance(x, str) and re.fullmatch(domain + r"\.[a-z0-9_]+", x)
+                for x in ids
+            )
         ):
             raise ValueError
-        post(
-            cfg["url"].rstrip("/") + f"/api/services/{domain}/{action}",
-            {"Authorization": "Bearer " + cfg["token"]},
-            {"entity_id": ids},
-            6,
-        )
-        return "Home Assistant принял команду для «" + alias + "»."
+        if request.action == "status":
+            answer = lamp_status(root, headers, ids)
+        else:
+            action = "turn_off" if request.action == "off" else "turn_on"
+            payload = {"entity_id": ids}
+            if request.level:
+                payload["brightness_pct"] = request.level
+            post(root + f"/api/services/{domain}/{action}", headers, payload, 6)
+            answer = "Home Assistant принял команду для «" + alias + "»."
+        if remember and not scene:
+            remember(request)
+        return answer
+    except FileNotFoundError:
+        return "Home Assistant не подключён. Добавь комнаты в home.json."
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "Нет подтверждения от Home Assistant. Проверь home.json и подключение."

@@ -47,3 +47,5 @@ __pycache__/
 
 # Optional offline Russian speech models and runtime
 /.speech/
+
+/action-packs.json

@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 use timers::{Kind, Timers};
+#[path = "vendor/speech_parts.rs"]
+mod speech_parts;
 #[allow(dead_code)]
 #[path = "vendor/stopwatch.rs"]
 mod stopwatch;
@@ -148,6 +150,12 @@ fn dispatch(t: &Timers, v: &Value, now: &jiff::Zoned) -> Result<Value, String> {
     Ok(json!({"ok":true}))
 }
 fn main() -> io::Result<()> {
+    if env::args().nth(1).as_deref() == Some("--split-speech") {
+        let mut text = String::new();
+        io::stdin().take(16384).read_to_string(&mut text)?;
+        println!("{}", json!(speech_parts::split(&text)));
+        return Ok(());
+    }
     let data =
         PathBuf::from(env::var_os("STATE_DIRECTORY").expect("STATE_DIRECTORY")).join("agenda.json");
     // Recover an incomplete write after an unclean exit; the last committed JSON wins.

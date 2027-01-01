@@ -5,8 +5,18 @@ import json, re, sys, time
 import bridge
 import services
 import weather
+import desktop, monitor
 
 TOOLS = {
+    "resources": ("Загрузка памяти, диск и температура станции", desktop.status),
+    "schedule": (
+        "Количество таймеров, будильников и напоминаний без подписей",
+        lambda: monitor.totals(bridge.schedule),
+    ),
+    "evening": (
+        "Погода вечером",
+        lambda: weather.answer("погода вечером") + " · Open-Meteo",
+    ),
     "clock": (
         "Местное время станции",
         lambda: datetime.now(bridge.zone()).strftime("%H:%M"),
@@ -135,7 +145,7 @@ def telegram():
                     call(
                         "sendMessage",
                         chat_id=owner,
-                        text="/clock · /weather · /tomorrow",
+                        text=" · ".join("/" + name for name in TOOLS),
                     )
         except (OSError, KeyError, ValueError, TypeError):
             time.sleep(15)

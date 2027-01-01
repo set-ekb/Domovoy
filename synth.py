@@ -55,6 +55,32 @@ def normal(text):
     return " ".join(text.split())
 
 
+def parts(text):
+    if len(text) <= 90:
+        return [text]
+    # Text is never exposed through argv. Older installations may lack the helper.
+    binary = ROOT / "scheduler/target/release/domovoy-schedule"
+    try:
+        result = json.loads(
+            sp.check_output(
+                [str(binary), "--split-speech"],
+                input=text.encode(),
+                timeout=3,
+                stderr=sp.DEVNULL,
+                env={"LANG": "C.UTF-8"},
+            )
+        )
+        if (
+            isinstance(result, list)
+            and all(isinstance(p, str) for p in result)
+            and " ".join(" ".join(result).split()) == " ".join(text.split())
+        ):
+            return result
+    except (ValueError, OSError, sp.SubprocessError):
+        pass
+    return [text]
+
+
 def piper(text):
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["OMP_NUM_THREADS"] = "1"
@@ -77,11 +103,17 @@ def piper(text):
     config = SynthesisConfig(
         length_scale=1.08, noise_scale=0.45, noise_w_scale=0.5, volume=0.82
     )
-    for chunk in voice.synthesize(normal(text), syn_config=config):
-        yield chunk.sample_rate, chunk.audio_int16_bytes
+    for part in parts(text):
+        for chunk in voice.synthesize(normal(part), syn_config=config):
+            yield chunk.sample_rate, chunk.audio_int16_bytes
 
 
 def alexander(text):
+    for part in parts(text):
+        yield from rh_chunk(part)
+
+
+def rh_chunk(text):
     env = dict(
         os.environ,
         RHVOICE_DATA_PATH=str(RH / "share/RHVoice"),
@@ -131,7 +163,7 @@ def run(args):
         or args[1] not in ("rhvoice", "piper")
     ):
         raise SystemExit(2)
-    text = sys.stdin.read(500)
+    text = sys.stdin.read(1500)
     chunks = piper(text) if args[1] == "piper" else alexander(text)
     # Generate the next sentence while playing the previous one.
     from concurrent.futures import ThreadPoolExecutor

@@ -73,5 +73,78 @@ class Extras(unittest.TestCase):
         self.assertEqual(json.loads(fetch("/info")[1])["weather"], "ясно")
 
 
+class PhoneQueue(unittest.TestCase):
+    def setUp(self):
+        self.files = [
+            Path("/private/Запись дома.flac"),
+            Path("/private/Море.mp3"),
+        ]
+        self.events = []
+
+    def connect(self, titles=False, lifetime=900):
+        self.playlist = remote.Playlist(self.files, self.events.append, titles)
+        srv, url = remote.serve(
+            "127.0.0.1", lambda: {"time": "12:00"}, self.events.append,
+            lifetime=lifetime, playlist=self.playlist,
+        )
+        self.addCleanup(remote.close, srv)
+        self.url = urllib.parse.urlsplit(url)
+
+    def fetch(self, path, method="GET", *, valid=True, local=True):
+        c = http.client.HTTPConnection(self.url.netloc, timeout=3)
+        try:
+            c.request(method, path, headers={
+                "X-Domovoy": self.url.fragment if valid else "",
+                "Origin": "http://" + self.url.netloc if local else "http://other.test",
+            })
+            answer = c.getresponse()
+            return answer.status, answer.read()
+        finally:
+            c.close()
+
+    def test_private(self):
+        self.connect()
+        self.assertEqual(self.fetch("/queue", valid=False)[0], 403)
+        self.assertEqual(json.loads(self.fetch("/queue")[1]), ["Запись 1", "Запись 2"])
+        self.assertEqual(json.loads(self.fetch("/info")[1])["media"]["index"], -1)
+        for path in ("/track/-1", "/track/2", "/track/01", "/track/500",
+                     "/track/0?q=1", "/track/0/", "/track/test.mp3", "/track/"):
+            self.assertEqual(self.fetch(path, "POST")[0], 403)
+        self.assertEqual(self.fetch("/track/1", "POST", valid=False)[0], 403)
+        self.assertEqual(self.fetch("/track/1", "POST", local=False)[0], 403)
+        self.assertEqual(self.fetch("/track/1")[0], 403)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.fetch("/track/1", "POST")[0], 204)
+        self.assertEqual(self.fetch("/stop", "POST")[0], 204)
+        self.assertEqual(self.events, [1, "Stop"])
+
+    def test_opt_in(self):
+        from unittest.mock import Mock
+
+        self.connect(True)
+        self.assertEqual(json.loads(self.fetch("/queue")[1]), ["Запись дома", "Море"])
+        q = Mock(index=1)
+        q.player.playbackState.return_value.name = "PausedState"
+        q.player.position.return_value = 12345
+        q.player.duration.return_value = 62222
+        self.playlist.refresh(q)
+        self.assertEqual(json.loads(self.fetch("/info")[1])["media"], {
+            "index": 1, "state": "paused", "position": 12, "duration": 62,
+        })
+
+    def test_expired(self):
+        self.connect(True, lifetime=0)
+        self.assertEqual(self.fetch("/queue")[0], 403)
+        self.assertEqual(self.fetch("/track/0", "POST")[0], 403)
+        self.assertEqual(self.events, [])
+
+    def test_empty(self):
+        self.files.clear()
+        self.connect()
+        self.assertEqual(json.loads(self.fetch("/queue")[1]), [])
+        self.assertEqual(self.fetch("/track/0", "POST")[0], 403)
+        self.assertEqual(self.events, [])
+
+
 if __name__ == "__main__":
     unittest.main()

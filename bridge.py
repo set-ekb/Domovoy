@@ -4,8 +4,11 @@ import datetime as dt
 import json
 import services
 import memory
+import recaps
+import sqlite3
 import maintenance
 import extensions
+import addons, outputs
 import characters
 import desktop
 import weather
@@ -102,6 +105,20 @@ def local(text, conversation=None, version=0):
     ).strip()
     s = cmd.lower().rstrip(" .?!")
     previous = conversation.take_topic(version) if conversation else None
+    if s in (
+        "повтори",
+        "повтори ответ",
+        "повтори еще раз",
+        "повтори ещё раз",
+        "скажи еще раз",
+        "скажи ещё раз",
+    ):
+        return (
+            conversation.repeat(version) if conversation else "Пока нечего повторить."
+        )
+    recap = recaps.command(s, STATE, zone, conversation, version)
+    if recap is not None:
+        return recap
     if s in ("диагностика станции", "проверь станцию"):
         return maintenance.check()
     for prefix in (
@@ -149,8 +166,16 @@ def local(text, conversation=None, version=0):
         return weather.forecast(forecast)
     for handle in (
         services.handle,
+        addons.handle,
+        outputs.handle,
         extensions.handle,
-        services.home_action,
+        lambda q: services.home_action(
+            q,
+            previous,
+            (lambda topic: conversation.set_topic(version, topic))
+            if conversation
+            else None,
+        ),
         characters.handle,
         desktop.handle,
     ):
@@ -202,6 +227,8 @@ def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
     if a is not None:
         if conversation and a.startswith("Теперь говорю в стиле «"):
             conversation.clear()
+        elif conversation:
+            conversation.remember_reply(version, a)
         return "На устройстве", a
     if not cloud:
         return (
@@ -233,7 +260,12 @@ def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
             raise ValueError("Неизвестный провайдер")
         if out:
             if conversation:
-                conversation.remember(version, text, out)
+                conversation.remember_reply(version, out)
+                if conversation.remember(version, text, out):
+                    try:
+                        recaps.save(STATE, [{"question": text, "answer": out}])
+                    except (OSError, ValueError, sqlite3.Error):
+                        return provider + " · конспект не сохранён", out
             return provider, out
     except (RuntimeError, subprocess.TimeoutExpired):
         pass

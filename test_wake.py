@@ -46,7 +46,7 @@ def with_background(sample):
     return voice.tobytes()
 
 
-def simulate(neural=False):
+def simulate(neural=False, keyword="домовой"):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         fake = root / "pw-record"
@@ -77,7 +77,12 @@ def simulate(neural=False):
             nonlocal serial
             serial += 1
             proc.stdin.write(
-                (json.dumps(dict(id=serial, mode=mode, strict=strict)) + "\n").encode()
+                (
+                    json.dumps(
+                        dict(id=serial, mode=mode, strict=strict, keyword=keyword)
+                    )
+                    + "\n"
+                ).encode()
             )
             assert get()["event"] == "listening"
 
@@ -99,6 +104,12 @@ def simulate(neural=False):
                 ("wake", False, ["на экране появился домовой", "домовой который час"]),
             ]
             cases.append(("barge", True, ["привет домовой который час"]))
+            if keyword != "домовой":
+                cases = [
+                    ("wake", False, [f"{keyword} который час"]),
+                    ("wake", True, [f"привет {keyword} который час"]),
+                    ("barge", False, [f"{keyword} который час"]),
+                ]
             for mode, strict, samples in cases:
                 audio = b"".join(phrase(s) for s in samples)
                 if mode == "barge" and strict:
@@ -132,4 +143,6 @@ def simulate(neural=False):
 if __name__ == "__main__":
     import sys
 
-    simulate("--neural" in sys.argv)
+    simulate(
+        "--neural" in sys.argv, "компьютер" if "--custom" in sys.argv else "домовой"
+    )

@@ -23,6 +23,7 @@ class Listener(QObject):
         self.identify = False
         self.neural = False
         self.strict = False
+        self.keyword = "домовой"
         self.sample = None
         self.label = ""
         self.serial = 0
@@ -53,6 +54,7 @@ class Listener(QObject):
                         "mode": mode,
                         "identify": self.identify,
                         "strict": self.strict,
+                        "keyword": self.keyword,
                     }
                 )
                 + "\n"

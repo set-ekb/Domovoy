@@ -1,26 +1,198 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Домовой · Пульт</title>
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Домовой · Пульт</title>
 <style>
-*{box-sizing:border-box} body{margin:auto;padding:7vh 5vw;color:#f7f4ee;background:#11121a;font:18px system-ui;max-width:590px}
-header{display:flex;align-items:center;gap:12px;color:#ffb478;font-weight:700}svg{width:32px;height:32px}
-article{background:linear-gradient(145deg,#242d51,#303356,#594253);border-radius:25px;padding:24px;margin:32px 0}
-time{font-size:clamp(64px,18vw,90px);letter-spacing:-.05em;font-weight:650}
-p{margin:12px 0;line-height:1.5}section{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-button{font:600 18px system-ui;border:0;border-radius:16px;color:#faf4ed;background:#292b35;padding:23px 0}
-button:nth-child(2){color:#301d10;background:#ffb277}button:active{opacity:.66}
-small{display:block;font-size:15px;color:#b3b4c1;margin-top:25px}</style>
-<header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой</header>
-<article><time>– –</time><p>Подключаюсь…</p></article>
-<h3>Медиатека</h3><section><button data-op="prev">Назад</button><button data-op="play">Играть</button><button data-op="pause">Пауза</button><button data-op="next">Далее</button></section><small>Пульт действует 15 минут</small>
+*{box-sizing:border-box}
+body{margin:auto;padding:24px clamp(14px,4vw,24px) 40px;color:#f9f5ef;background:#101116;font:16px/1.4 system-ui;max-width:570px}
+header,.line{display:flex;align-items:center;gap:10px}
+header{font-size:20px;color:#ffb478;font-weight:700}
+svg{width:30px;height:30px}
+#link{margin-left:auto;font-size:13px;font-weight:500;color:#e4c5a4}
+article{background:radial-gradient(circle at 96% 0,#84565b,transparent 60%),linear-gradient(135deg,#29375a,#302941);border-radius:25px;padding:18px 22px;margin-top:22px}
+time{font-size:clamp(52px,16vw,76px);letter-spacing:-.05em;font-weight:650;line-height:1.08;font-variant-numeric:tabular-nums}
+p{margin:12px 0 0}
+#tomorrow{font-size:14px;color:#e2deec;border-top:1px solid #ffffff29;padding-top:11px}
+h2{font-size:18px;font-weight:600;margin:22px 0 12px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:9px}
+button{font:600 16px system-ui;border:0;border-radius:16px;color:#faf4ed;background:#292b35;padding:17px 3px}
+.grid button:nth-child(2){color:#301d10;background:#ffb277}
+button:active{opacity:.7}
+button:disabled{opacity:.55}
+small,#notice{display:block;font-size:14px;color:#b3b4c1}
+#notice{min-height:22px;margin:8px 0 18px}
+#playing{overflow-wrap:anywhere;font-weight:600}
+#elapsed{margin:4px 0 12px;font-variant-numeric:tabular-nums}
+progress{width:100%;height:8px;accent-color:#ffb478}
+details{margin:12px 0;background:#1c1d24;border-radius:16px;padding:12px}
+summary{cursor:pointer;padding:4px 0;font-weight:600}
+input{width:100%;padding:12px;border:1px solid #484b59;border-radius:12px;background:#15161d;color:inherit;font:inherit;margin:12px 0}
+#tracks{max-height:284px;overflow-y:auto}
+#tracks button{display:block;text-align:left;width:100%;padding:12px;margin-bottom:4px;font-weight:500;overflow-wrap:anywhere}
+#tracks [aria-current=true]{background:#493629;color:#ffd7ab}
+#stop{padding:9px 16px;font-size:14px}
+[hidden]{display:none!important}
+.resources{border:1px solid #32333d;padding:16px;border-radius:20px;background:#1b1c23}
+.line{justify-content:space-between;flex-wrap:wrap}
+.line b{font-variant-numeric:tabular-nums}
+canvas{width:100%;height:58px;display:block;margin:10px 0}
+meter{width:100%;height:14px;accent-color:#8bcfc1}
+#counts{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;text-align:center;margin-top:15px}
+#counts div{background:#1c1d24;border-radius:14px;padding:12px 2px;font-size:clamp(11px,3vw,14px);color:#cac7d3}
+#counts b{display:block;font-size:25px;color:#ffbb82}
+footer{margin-top:18px;color:#9ea1b2;font-size:13px}
+</style>
+<header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой<span id="link">Подключаюсь…</span></header>
+<article><time>– –</time><p id="weather">Получаю прогноз…</p><p id="tomorrow"></p></article>
+<div class="line"><h2>Медиатека</h2><button id="stop" data-op="stop" disabled>Стоп</button></div>
+<div id="playing">Загружаю очередь…</div>
+<progress value="0" max="1" aria-label="Воспроизведение"></progress>
+<small id="elapsed">—</small>
+<section class="grid"><button data-op="prev" disabled>Назад</button><button data-op="play" disabled>Играть</button><button data-op="pause" disabled>Пауза</button><button data-op="next" disabled>Далее</button></section>
+<details id="queue">
+<summary>Очередь <span id="count"></span></summary>
+<input type="search" id="search" placeholder="Найти запись" aria-label="Поиск по очереди" maxlength="120" autocomplete="off">
+<div id="tracks"></div>
+</details>
+<div id="notice" role="status">Управление плеером станции</div>
+<section class="resources">
+<div class="line"><b id="cpu">Процессор</b><span id="temp"></span></div>
+<canvas width="800" height="116" aria-label="Загрузка процессора за последние минуты"></canvas>
+<div class="line"><span>Память</span><b id="ram">—</b></div>
+<meter min="0" max="100" value="0" aria-label="Занято памяти"></meter>
+<small id="disk"></small>
+</section>
+<section id="counts" aria-label="События расписания"><div><b id="timer">—</b>Таймеры</div><div><b id="alarm">—</b>Будильники</div><div><b id="reminder">—</b>Напоминания</div></section>
+<footer>Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
 <script>
-const key=location.hash.slice(1), statusText=document.querySelector('small');
+const key=location.hash.slice(1), el=id=>document.getElementById(id), samples=[];
 history.replaceState(null,'','/');
-async function request(op='info'){
-try{
-let r=await fetch('/'+op,{method:op==='info'?'GET':'POST',headers:{'X-Domovoy':key}});
-if(!r.ok)throw Error();
-if(op==='info'){let d=await r.json();document.querySelector('time').textContent=d.time;document.querySelector('p').textContent=d.weather;}
-else statusText.textContent='Команда передана';
-}catch{statusText.textContent='Нет связи. Открой пульт заново на станции.';}}
-document.querySelectorAll('button').forEach(b=>b.onclick=()=>request(b.dataset.op));
-request();setInterval(()=>request(),30000);
-</script></html>
+const buttons=Array.from(document.querySelectorAll('[data-op]'));
+let tracks=null, current=-1, online=false;
+const progress=document.querySelector('progress');
+function stamp(s){
+  return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+}
+function renderList(){
+  const list=el('tracks'), filter=el('search').value.trim().toLowerCase();
+  list.replaceChildren();
+  if(!tracks)return;
+  tracks.forEach((title,i)=>{
+    if(!title.toLowerCase().includes(filter)&&String(i+1)!==filter)return;
+    const item=document.createElement('button');
+    item.type='button';
+    item.disabled=!online||busy;
+    item.textContent=(i+1)+' · '+title;
+    item.setAttribute('aria-current',String(current===i));
+    item.dataset.index=i;
+    item.onclick=()=>command('track/'+i);
+    list.append(item);
+  });
+  if(!list.childElementCount)list.textContent='Ничего не найдено';
+}
+el('search').oninput=renderList;
+el('queue').ontoggle=()=>{if(el('queue').open)renderList()};
+function player(m){
+  const available=tracks.length>0;
+  el('queue').hidden=!available;
+  el('count').textContent='· '+tracks.length;
+  el('playing').textContent=available?(tracks[m.index]||'Выбери запись'):'Добавь записи в медиатеку на станции';
+  progress.max=m.duration||1;
+  progress.value=m.duration?m.position:0;
+  const state={playing:'Играет',paused:'Пауза',stopped:'Остановлено'};
+  el('elapsed').textContent=(state[m.state]||'')+(m.duration?' · '+stamp(m.position)+' / '+stamp(m.duration):'');
+  if(current!==m.index){
+    current=m.index;
+    el('tracks').querySelectorAll('button').forEach(b=>b.setAttribute('aria-current',String(+b.dataset.index===current)));
+  }
+}
+const ctx=document.querySelector('canvas').getContext('2d');
+let closed=false, busy=false;
+function chart(value){
+  if(!Number.isFinite(value))return;
+  samples.push(value);
+  if(samples.length>48)samples.shift();
+  ctx.clearRect(0,0,800,116);
+  samples.forEach((v,i)=>{
+    ctx.fillStyle=v>85?'#ff947c':'#ffbb82';
+    const height=Math.max(3,v*1.1);
+    ctx.fillRect((48-samples.length+i)*16.66,116-height,12,height);
+  });
+}
+function show(d){
+  document.querySelector('time').textContent=d.time;
+  el('weather').textContent=d.weather;
+  el('tomorrow').textContent=d.tomorrow||'';
+  const m=d.system||{};
+  el('cpu').textContent='Процессор  '+(m.cpu==null?'…':m.cpu+'%');
+  el('temp').textContent=m.temp==null?'':m.temp+' °C';
+  el('ram').textContent=m.ram==null?'—':m.ram+'%';
+  document.querySelector('meter').value=m.ram||0;
+  el('disk').textContent=m.free_mb==null?'Нет показаний':'Свободно '+m.free_mb+' МБ памяти и '+m.disk_gb+' ГБ на диске';
+  for (const k of ['timer','alarm','reminder']) el(k).textContent=d.agenda?.[k]??'—';
+  chart(m.cpu);
+  if(d.media)player(d.media);
+}
+async function request(op,method='GET'){
+  const r=await fetch('/'+op,{method,headers:{'X-Domovoy':key},cache:'no-store',signal:AbortSignal.timeout(4500)});
+  if(r.status===403)closed=true;
+  if(!r.ok)throw Error();
+  if(method==='GET')return r.json();
+}
+function controls(enabled){
+  online=enabled;
+  buttons.forEach(b=>b.disabled=!enabled||!tracks?.length);
+  el('tracks').querySelectorAll('button').forEach(b=>b.disabled=!enabled);
+}
+function offline(){
+  el('link').textContent=closed?'Сеанс завершён':'Нет связи';
+  el('notice').textContent='Проверь пульт на станции.';
+  controls(false);
+  tracks=null;
+  el('search').value='';
+  el('tracks').replaceChildren();
+  el('playing').textContent='Пульт отключён';
+  el('elapsed').textContent='';
+  el('queue').hidden=true;
+  progress.value=0;
+}
+async function command(op){
+  if(closed||!online||busy||!tracks?.length)return;
+  busy=true;
+  controls(false);
+  try{
+    await request(op,'POST');
+    el('notice').textContent='Команда передана';
+    if(closed)return;
+    if(op.startsWith('track/'))el('queue').open=false;
+    controls(true);
+    setTimeout(refresh,1100);
+  }catch{offline()}finally{busy=false}
+}
+let reading=false;
+async function refresh(){
+  if(closed||reading||busy||document.hidden)return;
+  reading=true;
+  try{
+    if(!tracks){
+      const list=await request('queue');
+      if(closed)return;
+      tracks=list;
+      if(el('queue').open)renderList();
+    }
+    const data=await request('info');
+    if(closed||busy)return;
+    show(data);
+    el('link').textContent='На связи';
+    if(el('notice').textContent==='Проверь пульт на станции.')el('notice').textContent='Связь восстановлена';
+    controls(true);
+  }catch{offline()}finally{reading=false}
+}
+buttons.forEach(b=>b.onclick=()=>command(b.dataset.op));
+refresh();
+setInterval(refresh,5000);
+setTimeout(()=>{closed=true;offline()},900000);
+document.addEventListener('visibilitychange',refresh);
+</script>
+</html>

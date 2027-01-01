@@ -1,6 +1,7 @@
 """Local declarative extensions. No Python plug-ins or arbitrary shell access."""
 
 import re
+import random
 import services
 import weather
 import desktop
@@ -9,6 +10,11 @@ import desktop
 def actions(steps):
     commands = {
         "погода": lambda: weather.answer("погода"),
+        "погода вечером": lambda: weather.answer("погода вечером"),
+        "погода завтра": lambda: weather.answer("погода завтра"),
+        "статус плеера": lambda: services.media("Status"),
+        "подбрось монету": lambda: random.choice(("Орёл","Решка")),
+        "брось кубик": lambda: f"Выпало {random.randint(1,6)}.",
         "статус системы": desktop.status,
         "громкость": lambda: desktop.volume("громкость"),
         "пауза музыки": lambda: services.media("Pause"),
@@ -23,7 +29,7 @@ def actions(steps):
         if text in commands:
             plan.append(commands[text])
         elif re.fullmatch(
-            r"(включи свет|выключи свет|запусти сцену) [а-яёa-z0-9 -]{1,40}", text
+            r"(включи свет|выключи свет|запусти сцену|проверь свет) [а-яёa-z0-9 -]{1,40}", text
         ):
             plan.append(lambda q=text: services.home_action(q))
         else:
