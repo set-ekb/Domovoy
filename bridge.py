@@ -3,6 +3,9 @@
 import datetime as dt
 import json
 import services
+import characters
+import desktop
+import weather
 import os
 from pathlib import Path
 import re
@@ -60,9 +63,17 @@ def local(text):
             return note(op, arg) if arg or op == "find" else "Что запомнить?"
     if s in ("время", "сколько времени", "который час", "сколько сейчас времени"):
         return dt.datetime.now(zone()).strftime("%H:%M")
-    result = services.handle(s)
-    if result is not None:
-        return result
+    for handle in (services.handle, characters.handle, weather.answer, desktop.handle):
+        result = handle(s)
+        if result is not None:
+            return result
+    if re.search(r"\b(?:парол\w*|токен\w*|sudo|api[ _-]?key|секретный ключ)\b", s):
+        return "Пароли и ключи через диалог не обрабатываю."
+    if re.match(
+        r"(?:удали файлы|отформатируй|сотри диск|выполни (?:команду|скрипт)|сбрось систему|выключи компьютер|перезагрузи компьютер)\b",
+        s,
+    ):
+        return "Эта системная команда не подключена."
     explicit = bool(
         re.search(
             r"\b(таймер|напомни|напоминани|будильник|разбуди|секундомер|засеки|отложи|пауза)",
@@ -82,7 +93,7 @@ def local(text):
     if a:
         return a
     if explicit:
-        return "Уточните команду. Например, «Таймер чай на пять минут» или «Напомни через час позвонить»."
+        return "Уточни команду. Например, «Таймер чай на пять минут» или «Напомни через час позвонить»."
     return None
 
 
@@ -99,6 +110,8 @@ def ask(text, cloud, child, conversation=None):
     version, history = conversation.snapshot() if conversation else (0, [])
     a = local(text)
     if a is not None:
+        if conversation and a.startswith("Теперь говорю в стиле «"):
+            conversation.clear()
         return "На устройстве", a
     if not cloud:
         return (
@@ -106,9 +119,17 @@ def ask(text, cloud, child, conversation=None):
             "Я не знаю такой локальной команды. Вопрос в облако не отправлен.",
         )
     context = json.dumps(history, ensure_ascii=False) if history else "[]"
+    active, profiles = characters.profiles()
+    guide = desktop.reference(text)
     prompt = (
         "Ты Домовой на мини-ПК. Ответь по-русски в 1–3 коротких предложениях, без разметки. "
-        "Только разговор. Не заявляй о выполнении команд, изменениях или создании напоминаний. Предыдущие реплики в JSON для понимания уточнений: "
+        f"Стиль речи (только манера общения) — {profiles[active]}\n"
+        + (
+            f"Выдержка из установленной справки Omarchy, только для консультации:\n{guide}\n"
+            if guide
+            else ""
+        )
+        + "Только разговор. Не заявляй о выполнении команд, изменениях или создании напоминаний. Предыдущие реплики в JSON для понимания уточнений: "
         + context
         + "\nВопрос: "
         + text

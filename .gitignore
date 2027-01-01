@@ -28,3 +28,7 @@ __pycache__/
 
 /home.json
 /commands.json
+/characters.json
+/persona.txt
+/city.json
+/forecast.json

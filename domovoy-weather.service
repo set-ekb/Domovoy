@@ -1,0 +1,13 @@
+[Unit]
+Description=Domovoy local weather cache
+ConditionPathExists=%h/.local/state/domovoy-weather/city.json
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/Work/domovoy/weather.py
+StateDirectory=domovoy-weather
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+UMask=0077
+TimeoutStartSec=30
+Restart=on-failure
+RestartSec=2min

@@ -17,12 +17,16 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QSizePolicy,
     QTextBrowser,
+    QMessageBox,
+    QInputDialog,
+    QComboBox,
 )
 from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings
 from PySide6.QtGui import QKeySequence, QShortcut
 from scene import Landscape, icon
 import bridge as b
-import services
+import services, desktop, weather, characters
+from zoneinfo import ZoneInfo
 
 os.chdir(b.BASE)
 PEACH = "#ffab70"
@@ -31,7 +35,8 @@ STYLE = """
 QWidget{background:transparent;color:#faf6f2;font: 19px "Adwaita Sans";}
 QWidget#body,QDialog{background:#101115;}
 QFrame#card{background:#1c1d24;border:1px solid #30313a;border-radius:22px;}
-QPushButton,QLineEdit{background:#292b34;border:1px solid #363842;border-radius:15px;padding:0 16px;min-height:48px;font-weight:600;}
+QComboBox,QPushButton,QLineEdit{background:#292b34;border:1px solid #363842;border-radius:15px;padding:0 16px;min-height:48px;font-weight:600;}
+QComboBox QAbstractItemView,QInputDialog QPlainTextEdit{background:#222430;color:#f8f5f0;selection-background-color:#774834;}
 QPushButton:hover{background:#383b47;}
 QPushButton:focus,QLineEdit:focus {border:2px solid #ffb384;}
 QPushButton:disabled{color:#999ba5;background:#24252c;}
@@ -128,6 +133,8 @@ def brief(t, n=48):
 class Station(QWidget):
     notice = Signal(str, str)
     finished = Signal()
+    power_requested = Signal(str)
+    weather_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -153,6 +160,9 @@ class Station(QWidget):
         self.tab = 0
         self.pending = None
         self.notice.connect(self.show_reply)
+        self.power_requested.connect(self.confirm_power)
+        self.weather_requested.connect(self.open_forecast)
+        self.weather_minute = None
         self.finished.connect(self.idle)
         outer = column(self, 0, 0)
         wrapper = QWidget()
@@ -181,15 +191,35 @@ class Station(QWidget):
         main.addLayout(head)
         self.hero = Landscape()
         self.hero.setFixedHeight(230)
-        h = column(self.hero, 28, 0)
+        self.hero.setToolTip("Нажми, чтобы открыть прогноз на неделю  ·  F8")
+        self.hero.setCursor(Qt.PointingHandCursor)
+        self.hero.clicked.connect(self.toggle_weather)
+        hero_layout = row(16)
+        self.hero.setLayout(hero_layout)
+        hero_layout.setContentsMargins(26, 6, 10, 6)
+        h = QVBoxLayout()
+        h.setSpacing(0)
         h.addStretch()
-        self.date = label("", 21, "#ffcdac", 600)
-        self.clock = label("", 78, "#fffaf2", 650)
+        self.date = label("", 19, "#ffcdac", 600)
+        self.clock = label("", 72, "#fffaf2", 650)
         self.place = label("", 16, "#d3cfda")
         h.addWidget(self.date)
         h.addWidget(self.clock)
         h.addWidget(self.place)
         h.addStretch()
+        hero_layout.addLayout(h)
+        sky = QVBoxLayout()
+        sky.setSpacing(3)
+        sky.addStretch()
+        self.sky = label("", 20, "#ffcdac", 650)
+        self.temp = label("", 44, "#fffaf2", 700)
+        self.feels = label("", 17, "#fcf7f0")
+        self.updated = label("", 15, "#e0e2ed")
+        for field in [self.sky, self.temp, self.feels, self.updated]:
+            sky.addWidget(field)
+        sky.addStretch()
+        hero_layout.addLayout(sky)
+        hero_layout.addStretch()
         main.addWidget(self.hero)
         nav = row(10)
         self.tabs = []
@@ -221,11 +251,15 @@ class Station(QWidget):
         self.stack = QStackedWidget()
         main.addWidget(self.stack, 1)
         pages = []
-        for i in range(5):
+        for i in range(6):
             w = QWidget()
             pages.append(column(w, 0, 12))
             self.stack.addWidget(w)
-        home, sched, notes, tools, settings = pages
+        home, sched, notes, tools, settings, forecast = pages
+        self.forecast = QScrollArea()
+        self.forecast.setWidgetResizable(True)
+        self.forecast.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        forecast.addWidget(self.forecast, 1)
         chat = card(home)
         self.caption = label("Готов к разговору", 18, PEACH, 700)
         conversation_bar = row()
@@ -242,16 +276,21 @@ class Station(QWidget):
         self.message.setOpenExternalLinks(False)
         self.message.setStyleSheet("font-size:24px;color:#f7f5f4;")
         self.message.setMinimumHeight(68)
-        self.message.setPlainText("Нажмите «Говорить» или напишите вопрос.")
+        self.message.setPlainText("Нажми «Говорить» или напиши вопрос.")
         chat.addWidget(self.message, 1)
         home.setStretch(0, 1)
         self.quick = row(8)
         for text, cmd in [
             ("Чай · 5 мин", "таймер чай на пять минут"),
             ("Секундомер", "запусти секундомер"),
-            ("Который час?", "который час"),
+            ("Прогноз · F8", None),
         ]:
-            self.quick.addWidget(button(text, lambda q=cmd: self.start(q)), 1)
+            self.quick.addWidget(
+                button(
+                    text, (lambda q=cmd: self.start(q)) if cmd else self.toggle_weather
+                ),
+                1,
+            )
         home.addLayout(self.quick)
         self.next = button("Открыть расписание", lambda: self.select(1), "bell")
         home.addWidget(self.next)
@@ -305,6 +344,14 @@ class Station(QWidget):
         ]:
             row2.addWidget(button(title, lambda cmd=cmd: self.start(cmd)), 1)
         tools.addLayout(row2)
+        sysrow = row(8)
+        for title, cmd in [
+            ("Система", "статус системы"),
+            ("Навыки Omarchy", "навыки системы"),
+            ("Громкость", "громкость"),
+        ]:
+            sysrow.addWidget(button(title, lambda cmd=cmd: self.start(cmd)), 1)
+        tools.addLayout(sysrow)
         self.archive = button("Сохранить копию заметок и расписания", self.backup)
         tools.addWidget(self.archive)
         self.archive_status = label(
@@ -315,12 +362,23 @@ class Station(QWidget):
         tools.addStretch()
         opts = card(settings)
         opts.addWidget(label("Настройки станции", 22, PEACH, 700))
+        choose = row(8)
+        choose.addWidget(label("Характер", 18))
+        self.profile = QComboBox()
+        self.profile.setAccessibleName("Характер Домового")
+        self.profile.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.profile.activated.connect(self.switch_profile)
+        choose.addWidget(self.profile, 1)
+        self.edit_style = button("Изменить", lambda: self.edit_profile(False))
+        choose.addWidget(self.edit_style)
+        choose.addWidget(button("Создать", lambda: self.edit_profile(True), "plus"))
+        opts.addLayout(choose)
         self.check = QCheckBox("Отправлять вопросы в ChatGPT")
         self.check.setChecked(self.cloud)
         self.check.toggled.connect(self.toggle_cloud)
         opts.addWidget(self.check)
         info = label(
-            "Речь распознаётся локально. Заметки и расписание остаются на NUC. «Диалог» — до трёх реплик. Четыре последних облачных вопроса и ответа участвуют в уточнениях до пяти минут.",
+            "В ChatGPT уходят вопрос, описание выбранного характера, до четырёх пар реплик за пять минут и при необходимости выдержка из справки Omarchy. Заметки и расписание хранятся здесь.",
             17,
             "#c7c8d3",
         )
@@ -335,7 +393,7 @@ class Station(QWidget):
         self.entry = QLineEdit()
         self.entry.setMaxLength(1800)
         self.entry.returnPressed.connect(self.submit)
-        self.entry.setPlaceholderText("Спросите Домового…")
+        self.entry.setPlaceholderText("Спроси Домового…")
         self.entry.setMinimumHeight(58)
         bottom.addWidget(self.entry, 1)
         self.send = button("", self.submit, "send", "square")
@@ -355,9 +413,218 @@ class Station(QWidget):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1000)
         self.refresh()
-        for key, fn in [("F4", self.talk), ("Escape", self.escape), ("F11", self.full)]:
+        for key, fn in [
+            ("F8", self.toggle_weather),
+            ("F4", self.talk),
+            ("Escape", self.escape),
+            ("F11", self.full),
+        ]:
             k = QShortcut(QKeySequence(key), self)
             k.activated.connect(fn)
+
+    def open_forecast(self):
+        self.show_reply("Готов к разговору", "Чтобы открыть прогноз, нажми F8.")
+        self.select(5)
+
+    def toggle_weather(self):
+        self.select(0 if self.tab == 5 else 5)
+
+    def render_weather(self, now):
+        doc = weather.read()
+        state = weather.condition(doc, now)
+        self.hero.set_weather(state)
+        pane = QWidget()
+        rows = column(pane, 0, 10)
+        old_scroll = self.forecast.verticalScrollBar().value()
+        self.forecast.setWidget(pane)
+        if state[0] == "unknown":
+            self.sky.setText("Погода")
+            self.temp.setText("—")
+            self.feels.setText("Данные устарели" if doc else "Нет данных")
+            self.updated.setText("Прогноз  ↗")
+            msg = (
+                "Свежего прогноза нет. Проверяю локальную копию раз в минуту."
+                if doc
+                else "Нет прогноза. Проверь настройку города и службу domovoy-weather."
+            )
+            info = label(msg, 19)
+            info.setWordWrap(True)
+            card(rows).addWidget(info)
+            rows.addStretch()
+            return
+        c, d, h = doc["current"], doc["daily"], doc["hourly"]
+        tz = ZoneInfo(doc["timezone"])
+        city = brief(doc["city"], 20)
+        status = weather.CODES.get(c["weather_code"], "Погода")
+        temp = weather.degrees
+        stamp = weather.hh(c["time"], tz)
+        delay = "  ·  давно" if now - c["time"] > 3600 else ""
+        self.sky.setText(status)
+        self.temp.setText(temp(c["temperature_2m"]))
+        self.feels.setText("Ощущается как " + temp(c["apparent_temperature"]))
+        self.updated.setText(f"Open-Meteo  ·  {stamp}{delay}  ↗")
+        if str(tz) == str(self.zone):
+            self.place.setText(
+                city
+                + "   ·   UTC"
+                + datetime.fromtimestamp(now, tz).strftime("%z")[:3]
+                + ":"
+                + datetime.fromtimestamp(now, tz).strftime("%z")[3:]
+            )
+        else:
+            self.sky.setText(brief(city, 12) + " · " + status)
+        i = max((i for i, t in enumerate(d["time"]) if t <= now), default=0)
+        header = card(rows, 14)
+        header.setSpacing(8)
+        header.addWidget(
+            label(
+                f"{city}   ·   {status}, {temp(c['temperature_2m'])}   ·   {stamp}{delay}",
+                21,
+                PEACH,
+                700,
+            )
+        )
+        wind = f"{c['wind_speed_10m']:.1f}".replace(".", ",")
+        summary = label(
+            f"Ветер {wind} м/с     Влажность {c['relative_humidity_2m']}%     Восход {weather.hh(d['sunrise'][i], tz)}     Закат {weather.hh(d['sunset'][i], tz)}",
+            17,
+            "#d2d5e2",
+        )
+        summary.setWordWrap(True)
+        header.addWidget(summary)
+        hours = row(6)
+        future = [n for n, t in enumerate(h["time"]) if t > now][:6]
+        for n in future:
+            hour = QVBoxLayout()
+            hour.setSpacing(2)
+            for field in [
+                label(weather.hh(h["time"][n], tz), 16, "#c5c8d6"),
+                label(temp(h["temperature_2m"][n]), 23, weight=650),
+                label(
+                    brief(weather.CODES.get(h["weather_code"][n], "—"), 12),
+                    14,
+                    "#c5c8d6",
+                ),
+            ]:
+                field.setAlignment(Qt.AlignCenter)
+                hour.addWidget(field)
+            hours.addLayout(hour, 1)
+        header.addLayout(hours)
+        week = card(rows, 14)
+        week.setSpacing(7)
+        for n in range(i, min(i + 7, len(d["time"]))):
+            day = datetime.fromtimestamp(d["time"][n], tz)
+            wd = "Пн Вт Ср Чт Пт Сб Вс".split()[day.weekday()]
+            line = row()
+            line.addWidget(
+                label(
+                    ("Сегодня" if n == i else wd + day.strftime(", %d.%m")),
+                    18,
+                    PEACH if n == i else "#d1d6e4",
+                    650,
+                ),
+                2,
+            )
+            line.addWidget(label(weather.CODES.get(d["weather_code"][n], "—"), 18), 3)
+            for k, color in [("min", "#a8cbf1"), ("max", "#ffcb9c")]:
+                t = label(temp(d["temperature_2m_" + k][n]), 19, color, 650)
+                t.setAlignment(Qt.AlignRight)
+                line.addWidget(t, 1)
+            week.addLayout(line)
+        link = label("Прогноз Open-Meteo · CC BY 4.0", 15, "#bec1d1")
+        link.setTextFormat(Qt.RichText)
+        link.setOpenExternalLinks(True)
+        link.setText(
+            '<a style="color:#afbcd2" href="https://open-meteo.com/">Прогноз Open-Meteo</a>   ·   <a style="color:#afbcd2" href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>   ·   F8 — вернуться'
+        )
+        rows.addWidget(link)
+        rows.addStretch()
+        QTimer.singleShot(
+            0, lambda: self.forecast.verticalScrollBar().setValue(old_scroll)
+        )
+
+    def update_profile(self):
+        name, choices = characters.profiles()
+        self.profile.clear()
+        self.profile.addItems(list(choices))
+        self.profile.setCurrentText(name)
+        self.edit_style.setEnabled(name not in characters.PRESETS)
+        self.set_hint()
+
+    def switch_profile(self, index):
+        try:
+            characters.save(self.profile.itemText(index))
+            self.conversation.clear()
+        except (OSError, ValueError):
+            QMessageBox.warning(
+                self, "Характер", "Проверь доступ к characters.json и его формат."
+            )
+        self.update_profile()
+
+    def edit_profile(self, new):
+        name, choices = characters.profiles()
+        if new:
+            name, ok = QInputDialog.getText(self, "Новый характер", "Как его назвать?")
+            name = name.strip()
+            if not ok:
+                return
+            if name in choices:
+                QMessageBox.warning(self, "Характер", "Это имя уже занято.")
+                return
+        elif name in characters.PRESETS:
+            return
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            "Характер · " + name,
+            "Как говорить? Описание передаётся в ChatGPT. Не указывай личные данные.",
+            choices.get(name, ""),
+        )
+        if ok:
+            try:
+                characters.save(name, text)
+                self.conversation.clear()
+            except (ValueError, OSError):
+                QMessageBox.warning(
+                    self,
+                    "Характер",
+                    "Проверь доступ к файлу, имя (до 32 букв или цифр) и описание (до 3500 символов).",
+                )
+            self.update_profile()
+
+    def confirm_power(self, action):
+        self.dialog_left = 0
+        if (
+            self.cancel.is_set()
+            or action not in desktop.POWER_LABELS
+            or not self.isVisible()
+        ):
+            return
+        verb = desktop.POWER_LABELS[action]
+        box = QMessageBox(self)
+        box.setWindowTitle("Домовой · питание")
+        box.setText(verb + " компьютер?")
+        box.setInformativeText(
+            "Приложения закроются. Несохранённые данные могут пропасть. Через 15 секунд запрос отменится."
+        )
+        cancel = box.addButton("Отмена", QMessageBox.RejectRole)
+        confirm = box.addButton(verb, QMessageBox.DestructiveRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        timer = QTimer(box)
+        timer.setSingleShot(True)
+        timer.timeout.connect(box.reject)
+        timer.start(15000)
+        box.exec()
+        timer.stop()
+        if box.clickedButton() is confirm and not self.cancel.is_set():
+            try:
+                desktop.power(action)
+                self.show_reply("Omarchy", "Запрос отправлен.")
+            except OSError:
+                self.show_reply("Omarchy", "Не удалось передать запрос.")
+        else:
+            self.show_reply("Отменено", "Питание без изменений.")
+        box.deleteLater()
 
     def full(self):
         if self.isFullScreen():
@@ -409,7 +676,11 @@ class Station(QWidget):
 
     def set_hint(self):
         self.hint.setText(
-            ("ChatGPT" if self.cloud else "Без облака")
+            (
+                ("ChatGPT   ·   " + brief(self.profile.currentText(), 21))
+                if self.cloud
+                else "Без облака"
+            )
             + "     ·     F4  Микрофон     ·     F11  Во весь экран"
         )
 
@@ -437,6 +708,7 @@ class Station(QWidget):
         if n == 2:
             self.show_notes()
         if n == 4:
+            self.update_profile()
             devices = []
             for key in ["@DEFAULT_AUDIO_SOURCE@", "@DEFAULT_AUDIO_SINK@"]:
                 try:
@@ -531,6 +803,7 @@ class Station(QWidget):
         self.show_reply("Остановлено", "")
 
     def idle(self):
+        self.update_profile()
         self.busy = False
         self.dialog.setEnabled(True)
         self.clear.setEnabled(True)
@@ -566,7 +839,7 @@ class Station(QWidget):
             )
         self.show_reply(
             "Обрабатываю…" if text else "Загружаю распознавание…",
-            text or ("" if 0 < self.dialog_left < 3 else "Дождитесь надписи «Слушаю»"),
+            text or ("" if 0 < self.dialog_left < 3 else "Дождись надписи «Слушаю»"),
         )
         threading.Thread(target=self.run, args=(text,), daemon=True).start()
 
@@ -595,7 +868,7 @@ class Station(QWidget):
                         "Слушаю…",
                         ""
                         if 0 < self.dialog_left < 3
-                        else "Говорите. Запись завершится после паузы.",
+                        else "Говори. Запись завершится после паузы.",
                     )
                 out = proc.communicate(data, timeout=timeout)[0]
                 if proc.returncode:
@@ -614,7 +887,7 @@ class Station(QWidget):
             if not text:
                 text = json.loads(child(voice + ["--listen"], 15, listen=True))["text"]
                 if not text:
-                    raise RuntimeError("Не расслышал. Попробуйте ещё раз.")
+                    raise RuntimeError("Не расслышал. Попробуй ещё раз.")
             if self.cancel.is_set():
                 return
             self.notice.emit("Думаю…", text)
@@ -633,6 +906,19 @@ class Station(QWidget):
                     self.dialog_left = 0
                     self.notice.emit("Диалог завершён", "Контекст очищен.")
                     return
+            action = desktop.POWER.get(desktop.normalize(text))
+            if action:
+                self.dialog_left = 0
+                self.power_requested.emit(action)
+                return
+            if desktop.normalize(text) in (
+                "покажи погоду",
+                "открой погоду",
+                "покажи прогноз",
+            ):
+                self.dialog_left = 0
+                self.weather_requested.emit()
+                return
             src, answer = b.ask(text, self.cloud, child, self.conversation)
             if self.cancel.is_set():
                 return
@@ -686,9 +972,17 @@ class Station(QWidget):
             "US/Mountain": "Горное время США",
             "America/Denver": "Горное время США",
         }.get(str(self.zone), str(self.zone))
-        self.place.setText(
-            here + "   ·   UTC" + now.strftime("%z")[:3] + ":" + now.strftime("%z")[3:]
-        )
+        minute = int(now.timestamp() // 60)
+        if self.weather_minute != minute:
+            self.weather_minute = minute
+            self.place.setText(
+                here
+                + "   ·   UTC"
+                + now.strftime("%z")[:3]
+                + ":"
+                + now.strftime("%z")[3:]
+            )
+            self.render_weather(now.timestamp())
         try:
             self.last = b.schedule()
             self.status.setText("●  Станция работает")
@@ -785,7 +1079,7 @@ if __name__ == "__main__":
     window.show()
     if "--preview" in sys.argv:
         app.processEvents()
-        for tab in (0, 1, 3, 4):
+        for tab in (0, 1, 3, 4, 5):
             window.select(tab)
             app.processEvents()
             window.grab().save(f"snapshots/panel-{tab}.png")

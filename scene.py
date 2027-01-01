@@ -1,7 +1,7 @@
-"""A cached, original dusk landscape for the NUC display."""
+"""A cached landscape following local daylight, cloud cover and precipitation for the NUC display."""
 
 import random, math
-from PySide6.QtCore import Qt, QPointF, QRectF
+from PySide6.QtCore import Qt, QPointF, QRectF, Signal
 from PySide6.QtGui import (
     QColor,
     QPainter,
@@ -45,7 +45,19 @@ def icon(name, color="#f2ebe2"):
     return QIcon(pix)
 
 
-def landscape(w, h):
+NEUTRAL = ("unknown", "none", False, 0)
+
+
+def landscape(w, h, state=NEUTRAL):
+    phase, kind, snow, clouds = state
+    day = phase == "day"
+    overcast = clouds >= 4 or kind in ("rain", "snow", "storm", "fog")
+    if overcast:
+        clouds = max(4, clouds)
+    if kind == "cloud":
+        clouds = max(1, clouds)
+    frost = "#daeaf2" if day else "#91a6c9" if phase == "night" else "#f0cfce"
+
     out = QPixmap(w, h)
     out.fill(Qt.transparent)
     p = QPainter(out)
@@ -70,33 +82,61 @@ def landscape(w, h):
         p.fillRect(QRectF(x - r, y - r, r * 2, r * 2), g)
 
     sky = QLinearGradient(0, 0, 0, 226)
-    for t, c in [
-        (0, "#222947"),
-        (0.31, "#64547a"),
-        (0.57, "#d48079"),
-        (0.73, "#ffbb74"),
-        (1, "#533e56"),
-    ]:
+    colors = {
+        "day": ("#2062ab", "#4b9acc", "#8bcbe4", "#f8dead", "#83acc0"),
+        "night": ("#0e152d", "#19284d", "#36446b", "#61587a", "#282b44"),
+        "dusk": ("#222947", "#64547a", "#d48079", "#ffbb74", "#533e56"),
+        "unknown": ("#202338", "#434663", "#656580", "#98839a", "#44405a"),
+    }[phase]
+    if overcast and day:
+        colors = ("#344662", "#677f9d", "#92a9be", "#c2c8ce", "#6c7c8e")
+    for t, c in zip((0, 0.31, 0.57, 0.73, 1), colors):
         sky.setColorAt(t, QColor(c))
     p.fillRect(0, 0, 900, 260, sky)
     r = random.Random(523)
-    for _ in range(100):
-        x, y = r.randrange(900), r.randrange(98)
-        d = r.uniform(0.25, 1.3)
-        p.setBrush(QColor(255, 242, 207, r.randint(65, 216)))
-        p.drawEllipse(QPointF(x, y), d, d)
-    glow(668, 64, 95, "#72ffbd85")
-    p.setBrush(QColor("#ffebc2"))
-    p.drawEllipse(QPointF(668, 64), 19 * h / 260 * 900 / w, 19)
+    if phase == "night" and not overcast:
+        for _ in range(100):
+            x, y = r.randrange(900), r.randrange(98)
+            d = r.uniform(0.25, 1.3)
+            p.setBrush(QColor(255, 242, 207, r.randint(65, 216)))
+            p.drawEllipse(QPointF(x, y), d, d)
+    if not overcast and phase != "unknown":
+        y = 96 if phase == "dusk" else 54
+        glow(666, y, 96, "#78ffd892" if phase != "night" else "#4789bafe")
+        p.setBrush(QColor("#ffefc9" if phase != "night" else "#e6efff"))
+        p.drawEllipse(QPointF(666, y), 19 * h / 260 * 900 / w, 19)
+    for _ in range(clouds * 3):
+        x, y = r.randrange(400, 920), r.randrange(-4, 88)
+        s = r.uniform(0.6, 1.6)
+        layer = QPainterPath()
+        layer.setFillRule(Qt.WindingFill)
+        for dx, dy, a, b in [
+            (0, 0, 60, 6),
+            (-20, -6, 19, 9),
+            (4, -8, 23, 16),
+            (27, -4, 12, 9),
+        ]:
+            layer.addEllipse(QPointF(x + dx * s, y + dy * s), a * s, b * s)
+        p.fillPath(layer, QColor("#52e1f2ff" if day else "#424e5c7c"))
+    if kind == "storm":
+        poly(
+            "#fff4d8", (721, 4), (680, 53), (705, 50), (671, 105), (722, 42), (697, 45)
+        )
     for i in range(16):
-        x = r.randrange(405, 905)
-        y = r.randrange(92, 142)
-        poly("#22ffd2af", (x, y), (x + 60, y - 3), (x + 110, y + 1), (x - 20, y + 1))
+        x, y = r.randrange(405, 905), r.randrange(92, 142)
+        poly("#22ffffff", (x, y), (x + 60, y - 3), (x + 110, y + 1), (x - 20, y + 1))
+    mountains = (
+        ("#749eb9", "#618bad", "#507799", "#3a6487")
+        if day
+        else ("#434c70", "#383f64", "#333957", "#242c4d")
+        if phase == "night"
+        else ("#856079", "#775571", "#6c506a", "#604861")
+    )
     for x, y, base, color in [
-        (322, 130, 260, "#856079"),
-        (492, 98, 280, "#775571"),
-        (774, 88, 210, "#6c506a"),
-        (596, 141, 235, "#604861"),
+        (322, 130, 260, mountains[0]),
+        (492, 98, 280, mountains[1]),
+        (774, 88, 210, mountains[2]),
+        (596, 141, 235, mountains[3]),
     ]:
         poly(
             color,
@@ -109,7 +149,13 @@ def landscape(w, h):
             (x + base, y + 120),
         )
         poly(
-            "#aa727d",
+            frost
+            if snow
+            else "#82b4ca"
+            if day
+            else "#555984"
+            if phase == "night"
+            else "#aa727d",
             (x - base, y + 130),
             (x - 44, y + 18),
             (x - 24, y + 16),
@@ -133,7 +179,20 @@ def landscape(w, h):
                 (x - d, v + s * 0.325),
             )
 
-    for n, c in enumerate(["#4d415f", "#352e48", "#232239"]):
+            if snow and s > 40:
+                poly(
+                    frost,
+                    (x, v),
+                    (x + d * 0.58, v + s * 0.18),
+                    (x, v + s * 0.136),
+                    (x - d * 0.6, v + s * 0.19),
+                )
+
+    if kind == "fog":
+        rect("#88acc1d6", 0, 0, 900, 260)
+    for n, c in enumerate(
+        ["#395f7c", "#23475f", "#153047"] if day else ["#4d415f", "#352e48", "#232239"]
+    ):
 
         def top(x):
             return 173 + 25 * n + 16 * math.sin(x * 0.011 + n) - max(0, x - 765) * 0.25
@@ -164,6 +223,18 @@ def landscape(w, h):
         (734, 130),
         (697, 177),
     )
+    if snow:
+        poly(frost, (592, 171), (631, 120), (737, 113), (686, 174))
+        poly(
+            "#90b5cc",
+            (594, 171),
+            (633, 125),
+            (679, 121),
+            (643, 127),
+            (622, 158),
+            (674, 164),
+        )
+        poly(frost, (684, 174), (734, 109), (790, 172), (780, 168), (734, 121))
     poly("#ed9555", (600, 173), (679, 173), (697, 176), (601, 176))
     for x, y, a, b in [
         (635, 184, 17, 21),
@@ -179,7 +250,7 @@ def landscape(w, h):
         rect("#8a492e", x + a / 2, y, 1.5, b)
         rect("#8a492e", x, y + b * 0.5, a, 1.5)
     poly(
-        "#181825",
+        frost if snow else "#173027" if day else "#181825",
         (0, 225),
         (382, 217),
         (574, 225),
@@ -190,7 +261,7 @@ def landscape(w, h):
         (0, 260),
     )
     poly(
-        "#7e493a",
+        "#92accb" if snow and day else "#7e7188" if snow else "#7e493a",
         (732, 217),
         (750, 217),
         (729, 228),
@@ -208,9 +279,21 @@ def landscape(w, h):
         (865, 255, 100),
     ]:
         tree(x, y, s, "#131420")
-    shade = QLinearGradient(0, 0, 620, 0)
+    if kind in ("rain", "storm", "snow"):
+        for _ in range(155):
+            x, y = r.randrange(390, 901), r.randrange(260)
+            if kind == "snow":
+                d = r.uniform(0.6, 2.4)
+                p.setBrush(QColor(255, 255, 255, r.randint(100, 245)))
+                p.drawEllipse(QPointF(x, y), d, d)
+            else:
+                poly("#8dd0e5fe", (x, y), (x + 1, y), (x - 4, y + 13))
+    if kind == "fog":
+        rect("#47c3d3de", 0, 0, 900, 260)
+    shade = QLinearGradient(0, 0, 650, 0)
     shade.setColorAt(0, QColor("#161728"))
     shade.setColorAt(0.40, QColor("#eb1b1b30"))
+    shade.setColorAt(0.68, QColor("#b5121d32"))
     shade.setColorAt(1, QColor("#00151927"))
     p.fillRect(0, 0, 900, 260, shade)
     p.end()
@@ -219,10 +302,24 @@ def landscape(w, h):
 
 class Landscape(QWidget):
     cached = None
+    state = NEUTRAL
+    clicked = Signal()
+
+    def set_weather(self, state):
+        if state != self.state:
+            self.state = state
+            self.cached = None
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+        else:
+            super().mouseReleaseEvent(e)
 
     def paintEvent(self, event):
         if not self.cached or self.cached.size() != self.size():
-            self.cached = landscape(self.width(), self.height())
+            self.cached = landscape(self.width(), self.height(), self.state)
         p = QPainter(self)
         p.drawPixmap(0, 0, self.cached)
         p.end()
