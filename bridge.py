@@ -212,7 +212,7 @@ def local(text, conversation=None, version=0):
     return None
 
 
-def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
+def ask(text, cloud, child, conversation=None, provider="ChatGPT", *, stream=None):
     if text.lower().strip(" .!?") in (
         "новый разговор",
         "забудь разговор",
@@ -252,12 +252,14 @@ def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
         + text
     )
     try:
-        if provider == "Gemini":
-            out = services.gemini(prompt)
-        elif provider == "ChatGPT":
-            out = child([str(BASE / "cloud")], 100, prompt.encode()).decode().strip()
-        else:
-            raise ValueError("Неизвестный провайдер")
+        out = stream(provider, prompt) if stream else None
+        if out is None:
+            if provider == "Gemini":
+                out = services.gemini(prompt)
+            elif provider == "ChatGPT":
+                out = child([str(BASE / "cloud")], 100, prompt.encode()).decode().strip()
+            else:
+                raise ValueError("Неизвестный провайдер")
         if out:
             if conversation:
                 conversation.remember_reply(version, out)

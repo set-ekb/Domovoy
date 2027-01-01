@@ -82,6 +82,10 @@ def parts(text):
 
 
 def piper(text):
+    yield from piper_stream(parts(text))
+
+
+def piper_stream(sentences):
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     os.environ["OMP_NUM_THREADS"] = "1"
     import onnxruntime as ort
@@ -103,7 +107,7 @@ def piper(text):
     config = SynthesisConfig(
         length_scale=1.08, noise_scale=0.45, noise_w_scale=0.5, volume=0.82
     )
-    for part in parts(text):
+    for part in sentences:
         for chunk in voice.synthesize(normal(part), syn_config=config):
             yield chunk.sample_rate, chunk.audio_int16_bytes
 
@@ -139,7 +143,7 @@ def rh_chunk(text):
         yield stream.getframerate(), stream.readframes(stream.getframerate() * 90)
 
 
-def play(rate, pcm):
+def play(rate, pcm, volume=0.45):
     sp.run(
         [
             "pw-play",
@@ -147,7 +151,7 @@ def play(rate, pcm):
             f"--rate={rate}",
             "--channels=1",
             "--format=s16",
-            "--volume=0.45",
+            f"--volume={volume}",
             "-",
         ],
         input=pcm,
@@ -156,15 +160,43 @@ def play(rate, pcm):
     )
 
 
+def streamed(engine, lines):
+    if engine == "piper":
+        yield from piper_stream(lines)
+        return
+    for line in lines:
+        if engine == "rhvoice":
+            yield from rh_chunk(line)
+        else:
+            pcm = sp.check_output(
+                [
+                    str(ROOT / ".venv/bin/python"),
+                    "-B",
+                    str(ROOT / "voice.py"),
+                    "--speech",
+                    engine,
+                ],
+                input=normal(line).encode(),
+                timeout=15,
+                stderr=sp.DEVNULL,
+            )
+            yield 22050, pcm
+
+
 def run(args):
-    if (
-        len(args) != 2
-        or args[0] not in ("--play", "--pcm")
-        or args[1] not in ("rhvoice", "piper")
-    ):
+    if len(args) not in (2, 3):
         raise SystemExit(2)
-    text = sys.stdin.read(1500)
-    chunks = piper(text) if args[1] == "piper" else alexander(text)
+    mode, engine = args[:2]
+    volume = float(args[2]) if len(args) == 3 else 0.45
+    if not 0 < volume <= 0.45:
+        raise SystemExit(2)
+    if mode == "--stream" and engine in ("piper", "rhvoice", "ru", "ru+m3", "ru+f3"):
+        chunks = streamed(engine, (line.strip() for line in sys.stdin if line.strip()))
+    elif mode in ("--play", "--pcm") and engine in ("rhvoice", "piper"):
+        text = sys.stdin.read(1500)
+        chunks = piper(text) if engine == "piper" else alexander(text)
+    else:
+        raise SystemExit(2)
     # Generate the next sentence while playing the previous one.
     from concurrent.futures import ThreadPoolExecutor
 
@@ -180,7 +212,7 @@ def run(args):
                 continue
             if previous:
                 previous.result()
-            previous = pool.submit(play, rate, data)
+            previous = pool.submit(play, rate, data, volume)
         if previous:
             previous.result()
         if not found:

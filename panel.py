@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QSizePolicy,
     QSlider,
+    QTimeEdit,
+    QSpinBox,
     QTextBrowser,
     QMessageBox,
     QInputDialog,
@@ -27,11 +29,11 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
 )
-from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings, QElapsedTimer
+from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings, QElapsedTimer, QTime
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from scene import Landscape, icon
 import bridge as b
-import listening, speakers, ear, synth
+import listening, speakers, ear, synth, spoken
 import vision, screen_view
 import wake, recaps, sqlite3, monitor
 import station_controls
@@ -193,6 +195,7 @@ def choose_events(parent, preview, zone):
 
 class Station(QWidget):
     notice = Signal(str, str)
+    partial_answer = Signal(str)
     finished = Signal()
     power_requested = Signal(str)
     weather_requested = Signal()
@@ -247,12 +250,15 @@ class Station(QWidget):
         self.labels = {}
         self.last = {}
         self.process = None
+        self.worker = None
+        self.voice_volume = 0.45
         self.busy = False
         self.cancel = threading.Event()
         self.tab = 0
         self.pending = None
         self.pending_frame = None
         self.notice.connect(self.show_reply)
+        self.partial_answer.connect(self.show_partial)
         self.power_requested.connect(self.confirm_power)
         self.weather_requested.connect(self.open_forecast)
         self.library = library.Queue(self, b.STATE)
@@ -668,6 +674,36 @@ class Station(QWidget):
         self.layout_mode.currentIndexChanged.connect(self.arrange)
         design.addWidget(self.layout_mode, 1)
         opts.addLayout(design)
+        self.night = QCheckBox("Тихие часы")
+        self.night.setChecked(self.config.value("nightEnabled", False, type=bool))
+        quiet = row(8)
+        quiet.addWidget(self.night, 1)
+        def night_time(key, hour, caption):
+            saved = QTime.fromString(self.config.value(key, "", type=str), "HH:mm")
+            edit = QTimeEdit(saved if saved.isValid() else QTime(hour, 0))
+            edit.setAccessibleName(caption)
+            edit.setDisplayFormat("HH:mm")
+            edit.setMinimumWidth(108)
+            quiet.addWidget(label(caption, 16))
+            quiet.addWidget(edit)
+            edit.timeChanged.connect(self.save_night)
+            return edit
+        self.night_start = night_time("nightStart", 23, "с")
+        self.night_end = night_time("nightEnd", 7, "до")
+        quiet.addWidget(label("Голос", 16))
+        self.night_level = QSpinBox()
+        self.night_level.setAccessibleName("Процент от обычной громкости голоса")
+        self.night_level.setSuffix("%")
+        self.night_level.setRange(10, 100)
+        self.night_level.setSingleStep(5)
+        self.night_level.setValue(self.config.value("nightLevel", 50, type=int))
+        self.night_level.valueChanged.connect(self.save_night)
+        self.night.toggled.connect(self.save_night)
+        quiet.addWidget(self.night_level)
+        opts.addLayout(quiet)
+        self.night_status = label("", 16, "#b5b6c2")
+        self.night_status.setWordWrap(True)
+        opts.addWidget(self.night_status)
         self.apply_theme(theme.currentText())
         self.arrange(self.layout_mode.currentIndex())
         self.check = QCheckBox("Разрешить облачные ответы")
@@ -732,6 +768,11 @@ class Station(QWidget):
         self.hint = label("", 15, "#b5b6c2")
         self.hint.setAlignment(Qt.AlignCenter)
         main.addWidget(self.hint)
+        self.night_cover = QWidget(self)
+        self.night_cover.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.night_cover.setStyleSheet("background-color:rgba(0,0,0,72)")
+        self.night_cover.setGeometry(self.rect())
+        self.night_cover.hide()
         self.select(0)
         self.idle()
         if self.listener.neural and "--preview" not in sys.argv and "--phone" not in sys.argv:
@@ -750,6 +791,29 @@ class Station(QWidget):
         ]:
             k = QShortcut(QKeySequence(key), self)
             k.activated.connect(fn)
+
+    def save_night(self, *_):
+        self.config.setValue("nightEnabled", self.night.isChecked())
+        self.config.setValue("nightStart", self.night_start.time().toString("HH:mm"))
+        self.config.setValue("nightEnd", self.night_end.time().toString("HH:mm"))
+        self.config.setValue("nightLevel", self.night_level.value())
+        self.update_night(datetime.now(self.zone))
+
+    def update_night(self, now):
+        start, end = self.night_start.time(), self.night_end.time()
+        current = QTime(now.hour, now.minute)
+        within = start <= current < end if start <= end else (current >= start or current < end)
+        enabled = self.night.isChecked()
+        active = enabled and within
+        self.voice_volume = round(0.45 * self.night_level.value() / 100, 4) if active else 0.45
+        if active == self.night_cover.isHidden():
+            self.night_cover.setVisible(active)
+            if active:
+                self.night_cover.raise_()
+        status = "Сейчас тихие часы." if active else "Сейчас обычный режим."
+        if enabled and start == end:
+            status = "Выбери разное время начала и окончания."
+        self.night_status.setText(status + " В тихие часы панель темнее, голос тише. Громкость будильников и таймеров сохраняется.")
 
     def apply_theme(self, name):
         colors = {
@@ -1279,6 +1343,8 @@ class Station(QWidget):
             self.showFullScreen()
 
     def resizeEvent(self, e):
+        if hasattr(self, "night_cover"):
+            self.night_cover.setGeometry(self.rect())
         if hasattr(self, "hero"):
             self.wrapper.setFixedWidth(min(self.width(), 1300))
             self.hero.setFixedHeight(
@@ -1840,7 +1906,13 @@ class Station(QWidget):
         except (OSError, ValueError) as exc:
             self.hint.setText(brief(str(exc), 65))
 
+    def show_partial(self, text):
+        if self.busy and not self.cancel.is_set() and self.caption.text() == "Озвучиваю":
+            self.message.setPlainText(text)
+
     def show_reply(self, caption, text):
+        if caption == "Озвучиваю" and self.cancel.is_set():
+            return
         self.journal.add(caption)
         if caption == "Озвучиваю" and not self.cancel.is_set():
             self.library.duck(self.quiet_music.isChecked())
@@ -1989,9 +2061,11 @@ class Station(QWidget):
             self.receiving = self.single = True
             self.listener.request("hear")
             return
-        threading.Thread(target=self.run, args=(text, image), daemon=True).start()
+        self.worker = threading.Thread(target=self.run, args=(text, image), daemon=True)
+        self.worker.start()
 
     def run(self, text, image=None):
+        stream = None
         voice = [str(b.BASE / ".venv/bin/python"), "voice.py"]
 
         def child(args, timeout, data=None, listen=False):
@@ -2112,10 +2186,24 @@ class Station(QWidget):
                     self.handsfree = False
                     self.weather_requested.emit()
                     return
+                if self.speak and self.cloud:
+                    stream = spoken.Turn(
+                        listening.VOICES.get(self.voice_name, "ru"), self.cancel,
+                        lambda partial: self.notice.emit("Озвучиваю", partial),
+                        self.partial_answer.emit, volume=self.voice_volume,
+                        enabled=lambda: self.speak,
+                    )
                 src, answer = b.ask(
-                    text, self.cloud, child, self.conversation, self.provider
+                    text, self.cloud, child, self.conversation, self.provider,
+                    stream=stream.generate if stream else None,
                 )
             if self.cancel.is_set():
+                return
+            if stream and stream.sent:
+                self.partial_answer.emit(answer)
+                played = stream.wait()
+                if not self.cancel.is_set():
+                    self.notice.emit(src if played else "Проверьте озвучку", answer)
                 return
             self.notice.emit(src, answer)
             if self.speak:
@@ -2126,7 +2214,7 @@ class Station(QWidget):
                     )
                     self.notice.emit("Озвучиваю", "")
                     child(
-                        [executable, "-B", str(b.BASE / "synth.py"), "--play", engine],
+                        [executable, "-B", str(b.BASE / "synth.py"), "--play", engine, str(self.voice_volume)],
                         360,
                         answer[:1500].encode(),
                     )
@@ -2145,7 +2233,7 @@ class Station(QWidget):
                             "--rate=22050",
                             "--channels=1",
                             "--format=s16",
-                            "--volume=0.45",
+                            f"--volume={self.voice_volume}",
                             "-",
                         ],
                         70,
@@ -2162,6 +2250,8 @@ class Station(QWidget):
                     "" if "answer" in locals() else brief(str(ex), 170),
                 )
         finally:
+            if stream:
+                stream.close()
             self.finished.emit()
 
     def closeEvent(self, ev):
@@ -2172,11 +2262,14 @@ class Station(QWidget):
         self.listener.close()
         if self.busy:
             self.stop()
+        if self.worker and self.worker.is_alive():
+            self.worker.join(timeout=1.2)
         super().closeEvent(ev)
 
     def refresh(self):
         self.conversation.snapshot()
         now = datetime.now(self.zone)
+        self.update_night(now)
         month = "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split()[
             now.month - 1
         ]
