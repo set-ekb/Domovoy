@@ -3,6 +3,7 @@
 
 import sys, os, json, threading, subprocess as sp, signal
 from datetime import datetime
+from pathlib import Path
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -20,11 +21,16 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QInputDialog,
     QComboBox,
+    QDialog,
+    QFileDialog,
+    QListWidget,
 )
 from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
 from scene import Landscape, icon
 import bridge as b
+import listening, speakers
+import library, maintenance, remote
 import services, desktop, weather, characters
 from zoneinfo import ZoneInfo
 
@@ -135,6 +141,8 @@ class Station(QWidget):
     finished = Signal()
     power_requested = Signal(str)
     weather_requested = Signal()
+    media_requested = Signal(str)
+    page_requested = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -150,6 +158,16 @@ class Station(QWidget):
         self.cloud = self.config.value("cloud", True, type=bool)
         self.conversation = services.Conversation()
         self.dialog_left = 0
+        self.handsfree = False
+        self.waiting_name = False
+        self.receiving = False
+        self.listener = listening.Listener(self)
+        self.enrolling = ""
+        self.listener.ready.connect(self.hearing)
+        self.listener.result.connect(self.heard)
+        self.listener.failed.connect(self.audio_failed)
+        self.voice_name = self.config.value("voice", "Обычный")
+        self.provider = self.config.value("provider", "ChatGPT")
         self.zone = b.zone()
         self.key = None
         self.labels = {}
@@ -162,6 +180,9 @@ class Station(QWidget):
         self.notice.connect(self.show_reply)
         self.power_requested.connect(self.confirm_power)
         self.weather_requested.connect(self.open_forecast)
+        self.library = library.Queue(self, b.STATE)
+        self.media_requested.connect(self.library.control)
+        self.page_requested.connect(self.select)
         self.weather_minute = None
         self.finished.connect(self.idle)
         outer = column(self, 0, 0)
@@ -179,6 +200,12 @@ class Station(QWidget):
         head.addStretch()
         self.status = label("Подключение", 16, "#a4b3c9")
         head.addWidget(self.status)
+        self.wake = button("Ждать имя", self.toggle_name, "mic")
+        self.wake.setCheckable(True)
+        self.wake.setToolTip(
+            "Локальное ожидание слова «Домовой» до выключения или закрытия панели. Скажи имя, дождись «Слушаю», затем задай вопрос."
+        )
+        head.addWidget(self.wake)
         self.sound = button("", self.toggle_speech, None, "square")
         self.update_sound()
         head.addWidget(self.sound)
@@ -251,25 +278,77 @@ class Station(QWidget):
         self.stack = QStackedWidget()
         main.addWidget(self.stack, 1)
         pages = []
-        for i in range(6):
+        for i in range(7):
             w = QWidget()
             pages.append(column(w, 0, 12))
             self.stack.addWidget(w)
-        home, sched, notes, tools, settings, forecast = pages
+        home, sched, notes, tools_page, settings_page, forecast, music = pages
+
+        def scroll(page):
+            area = QScrollArea()
+            area.setWidgetResizable(True)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            content = QWidget()
+            lay = column(content, 0, 10)
+            area.setWidget(content)
+            page.addWidget(area, 1)
+            return lay
+
+        tools = scroll(tools_page)
+        settings = scroll(settings_page)
+        self.playing = label("Медиатека · локальные записи", 20, PEACH, 700)
+        self.library.changed.connect(self.update_playing)
+        music.addWidget(self.playing)
+        self.tracks = QListWidget()
+        self.tracks.setStyleSheet(
+            "QListWidget{background:#1c1d24;border-radius:16px;padding:8px} QListWidget::item{padding:10px} QListWidget::item:selected{background:#584237;border-radius:10px}"
+        )
+        self.tracks.itemActivated.connect(
+            lambda item: self.library.play(self.tracks.row(item))
+        )
+        self.draw_queue()
+        music.addWidget(self.tracks, 1)
+        controls = row(8)
+        for title, cmd in [
+            ("Назад", "Previous"),
+            ("Играть", "Play"),
+            ("Пауза", "Pause"),
+            ("Далее", "Next"),
+            ("Стоп", "Stop"),
+        ]:
+            controls.addWidget(button(title, lambda cmd=cmd: self.play_key(cmd)), 1)
+        music.addLayout(controls)
+        library_actions = row(8)
+        library_actions.addWidget(button("Добавить файлы", self.pick_music, "plus"))
+        library_actions.addWidget(button("Очистить очередь", self.clear_tracks))
+        library_actions.addWidget(button("Сервисы", lambda: self.select(3), "back"))
+        music.addLayout(library_actions)
+        external = row()
+        external.addWidget(button("YouTube ↗", lambda: self.start("открой ютуб")), 1)
+        external.addWidget(
+            button("Яндекс Музыка ↗", lambda: self.start("открой яндекс музыку")), 1
+        )
+        music.addLayout(external)
         self.forecast = QScrollArea()
         self.forecast.setWidgetResizable(True)
         self.forecast.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         forecast.addWidget(self.forecast, 1)
         chat = card(home)
         self.caption = label("Готов к разговору", 18, PEACH, 700)
+        self.caption.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         conversation_bar = row()
         conversation_bar.addWidget(self.caption, 1)
         self.dialog = button("Диалог ×3", self.dialog_start, "chat")
         self.dialog.setToolTip(
             "До трёх голосовых реплик. После ответа микрофон включается снова. Стоп — Esc."
         )
+        self.live = button("Разговор", self.live_start, "mic")
+        self.live.setToolTip(
+            "Без ограничения числа реплик. Пауза 12 секунд завершит разговор. Во время ответа скажи «стоп»."
+        )
+        conversation_bar.addWidget(self.live)
         conversation_bar.addWidget(self.dialog)
-        self.clear = button("Новый разговор", self.reset_chat)
+        self.clear = button("Очистить", self.reset_chat)
         conversation_bar.addWidget(self.clear)
         chat.addLayout(conversation_bar)
         self.message = QTextBrowser()
@@ -323,8 +402,16 @@ class Station(QWidget):
         line = row()
         line.addWidget(button("Добавить", lambda: self.preset("Запомни "), "plus"))
         line.addWidget(button("Найти", lambda: self.preset("Вспомни ")))
+        line.addWidget(button("По смыслу", lambda: self.preset("Найди в памяти ")))
         line.addWidget(button("Последние 20", self.show_notes))
         notes.addLayout(line)
+        utilities = row(8)
+        utilities.addWidget(button("Медиатека", lambda: self.select(6)), 1)
+        utilities.addWidget(button("Пульт телефона", self.phone), 1)
+        utilities.addWidget(
+            button("Диагностика", lambda: self.start("диагностика станции")), 1
+        )
+        tools.addLayout(utilities)
         media = card(tools, 14)
         media.addWidget(label("Медиаплеер  ·  MPRIS", 18, PEACH, 700))
         row1 = row(8)
@@ -353,7 +440,11 @@ class Station(QWidget):
             sysrow.addWidget(button(title, lambda cmd=cmd: self.start(cmd)), 1)
         tools.addLayout(sysrow)
         self.archive = button("Сохранить копию заметок и расписания", self.backup)
-        tools.addWidget(self.archive)
+        copies = row(8)
+        self.archive.setText("Создать копию")
+        copies.addWidget(self.archive)
+        copies.addWidget(button("Вернуть заметки из ZIP", self.restore_notes))
+        tools.addLayout(copies)
         self.archive_status = label(
             "Архив останется в домашней папке. Пароли не копируются.", 16, "#bdc2cd"
         )
@@ -373,12 +464,41 @@ class Station(QWidget):
         choose.addWidget(self.edit_style)
         choose.addWidget(button("Создать", lambda: self.edit_profile(True), "plus"))
         opts.addLayout(choose)
-        self.check = QCheckBox("Отправлять вопросы в ChatGPT")
+        model_line = row(8)
+        model_line.addWidget(label("Голос", 18))
+        self.timbre = QComboBox()
+        self.timbre.addItems(list(listening.VOICES))
+        self.timbre.setCurrentText(self.voice_name)
+        self.timbre.currentTextChanged.connect(self.change_voice)
+        model_line.addWidget(self.timbre, 1)
+        model_line.addWidget(label("Ответы", 18))
+        self.provider_box = QComboBox()
+        self.provider_box.addItems(["ChatGPT", "Gemini"])
+        self.provider_box.setCurrentText(self.provider)
+        self.provider_box.activated.connect(self.change_provider)
+        model_line.addWidget(self.provider_box, 1)
+        opts.addLayout(model_line)
+        design = row(8)
+        design.addWidget(label("Тема", 18))
+        theme = QComboBox()
+        theme.addItems(["Ночь", "Хвоя", "Черника"])
+        theme.setCurrentText(self.config.value("theme", "Ночь"))
+        theme.currentTextChanged.connect(self.apply_theme)
+        design.addWidget(theme, 1)
+        self.layout_mode = QComboBox()
+        self.layout_mode.addItems(["Сначала часы", "Сначала погода"])
+        self.layout_mode.setCurrentIndex(self.config.value("position", 0, type=int))
+        self.layout_mode.currentIndexChanged.connect(self.arrange)
+        design.addWidget(self.layout_mode, 1)
+        opts.addLayout(design)
+        self.apply_theme(theme.currentText())
+        self.arrange(self.layout_mode.currentIndex())
+        self.check = QCheckBox("Разрешить облачные ответы")
         self.check.setChecked(self.cloud)
         self.check.toggled.connect(self.toggle_cloud)
         opts.addWidget(self.check)
         info = label(
-            "В ChatGPT уходят вопрос, описание выбранного характера, до четырёх пар реплик за пять минут и при необходимости выдержка из справки Omarchy. Заметки и расписание хранятся здесь.",
+            "Облако получает вопрос, стиль, до четырёх пар реплик и при необходимости справку Omarchy. Заметки и звук остаются на NUC.",
             17,
             "#c7c8d3",
         )
@@ -387,6 +507,17 @@ class Station(QWidget):
         self.devices = label("", 16, "#c7c8d3")
         self.devices.setWordWrap(True)
         opts.addWidget(self.devices)
+        family = row(8)
+        self.recognize = QCheckBox("Различать голоса")
+        self.recognize.setChecked(
+            self.config.value("identify", False, type=bool) and bool(speakers.load())
+        )
+        self.listener.identify = self.recognize.isChecked()
+        self.recognize.toggled.connect(self.identification)
+        family.addWidget(self.recognize, 1)
+        family.addWidget(button("Добавить голос", self.enroll))
+        family.addWidget(button("Забыть голос", self.forget))
+        opts.addLayout(family)
         opts.addWidget(button("На главную", lambda: self.select(0), "back"))
         settings.addStretch()
         bottom = row(10)
@@ -421,6 +552,164 @@ class Station(QWidget):
         ]:
             k = QShortcut(QKeySequence(key), self)
             k.activated.connect(fn)
+
+    def apply_theme(self, name):
+        colors = {
+            "Ночь": ("#101115", "#1c1d24", "#292b34", "#ffac72"),
+            "Хвоя": ("#0e1d20", "#163134", "#224347", "#8aded0"),
+            "Черника": ("#17152b", "#282543", "#373355", "#c7b8ff"),
+        }
+        base = colors["Ночь"]
+        style = STYLE
+        for before, after in zip(base, colors.get(name, base)):
+            style = style.replace(before, after)
+        self.setStyleSheet(style)
+        self.config.setValue("theme", name)
+
+    def arrange(self, index):
+        root = self.hero.layout()
+        slot = 0 if index == 0 else 1
+        if root.itemAt(slot).layout().indexOf(self.clock) == -1:
+            root.insertItem(0, root.takeAt(1))
+        self.config.setValue("position", index)
+
+    def update_playing(self, title):
+        self.playing.setText(brief(title, 55))
+        self.tracks.setCurrentRow(self.library.index)
+
+    def draw_queue(self):
+        self.tracks.clear()
+        self.tracks.addItems([p.name for p in self.library.files])
+        self.tracks.setCurrentRow(self.library.index)
+        self.playing.setText(
+            f"Медиатека · {len(self.library.files)} записей"
+            if self.library.files
+            else "Добавь записи с компьютера или внешнего диска."
+        )
+
+    def play_key(self, cmd):
+        n = self.tracks.currentRow()
+        if cmd == "Play" and n >= 0 and n != self.library.index:
+            self.library.play(n)
+        else:
+            self.library.control(cmd)
+
+    def pick_music(self):
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Добавить в очередь",
+            str(Path.home() / "Music"),
+            "Аудио (*.mp3 *.wav *.m4a *.ogg *.flac *.opus *.aac)",
+        )
+        if files:
+            try:
+                self.library.include(files)
+                self.draw_queue()
+            except OSError:
+                self.playing.setText("Не удалось сохранить список.")
+
+    def clear_tracks(self):
+        try:
+            self.library.clear()
+            self.draw_queue()
+        except OSError:
+            self.playing.setText("Не удалось сохранить список.")
+
+    def restore_notes(self):
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Восстановить заметки",
+            str(b.STATE / "domovoy-backups"),
+            "Архив (*.zip)",
+        )
+        if not selected:
+            return
+        if (
+            QMessageBox.question(
+                self,
+                "Вернуть заметки?",
+                "Сначала сохраню копию. Добавлю только отсутствующие заметки. Расписание останется прежним.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+        try:
+            count = maintenance.restore(b.STATE, selected)
+            self.archive_status.setText(f"Восстановлено заметок — {count}.")
+        except Exception:
+            self.archive_status.setText(
+                "Не удалось вернуть записи. Проверь архив и доступ к базе."
+            )
+
+    def phone(self):
+        if self.busy:
+            return
+        if self.waiting_name:
+            self.wake.setChecked(False)
+            self.toggle_name()
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Домовой · пульт телефона")
+        panel = column(dialog, 22)
+        info = label(
+            "На 15 минут разрешить управление очередью и просмотр погоды в местной сети? Используй только доверенный Wi-Fi. Соединение по HTTP без шифрования.",
+            18,
+        )
+        info.setWordWrap(True)
+        info.setFixedWidth(420)
+        panel.addWidget(info)
+        qr = QLabel()
+        qr.setAlignment(Qt.AlignCenter)
+        panel.addWidget(qr)
+        server = None
+        timeout = QTimer(dialog)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(dialog.reject)
+
+        def launch():
+            nonlocal server
+            start.setEnabled(False)
+            try:
+                server, url = remote.serve(
+                    remote.address(),
+                    lambda: {
+                        "time": datetime.now(self.zone).strftime("%H:%M"),
+                        "weather": weather.answer("погода") + " · Open-Meteo",
+                    },
+                    self.media_requested.emit,
+                )
+                png = sp.check_output(
+                    ["qrencode", "-s", "6", "-o", "-", "-t", "PNG"],
+                    input=url.encode(),
+                    timeout=3,
+                )
+                img = QPixmap()
+                if not img.loadFromData(png):
+                    raise ValueError
+                qr.setPixmap(img)
+                info.setText(
+                    "Отсканируй код в той же сети. Закрытие этого окна сразу отключит пульт. Доступен только плеер Домового и прогноз."
+                )
+                start.hide()
+                timeout.start(900000)
+            except Exception:
+                if server:
+                    remote.close(server)
+                    server = None
+                info.setText(
+                    "Не удалось открыть пульт. Проверь сеть и наличие qrencode."
+                )
+
+        start = button("Включить на 15 минут", launch)
+        panel.addWidget(start)
+        panel.addWidget(button("Закрыть", dialog.reject))
+        try:
+            dialog.exec()
+        finally:
+            if server:
+                remote.close(server)
+            dialog.deleteLater()
 
     def open_forecast(self):
         self.show_reply("Готов к разговору", "Чтобы открыть прогноз, нажми F8.")
@@ -659,6 +948,198 @@ class Station(QWidget):
             "Новый разговор", "Контекст вопросов очищен. Локальные заметки сохранены."
         )
 
+    def change_voice(self, value):
+        self.voice_name = value
+        self.config.setValue("voice", value)
+
+    def change_provider(self, index):
+        value = self.provider_box.itemText(index)
+        if value == "Gemini" and not services.gemini_settings():
+            self.provider_box.setCurrentText(self.provider)
+            QMessageBox.information(
+                self,
+                "Gemini",
+                "Задай модель и ключ API в личном файле gemini.json. Инструкция в docs/station.md.",
+            )
+            return
+        if value != self.provider:
+            if self.busy:
+                self.stop()
+            self.conversation.clear()
+            self.provider = value
+            self.config.setValue("provider", value)
+            self.set_hint()
+
+    def identification(self, enabled):
+        if enabled and (not speakers.load() or not speakers.MODEL.is_dir()):
+            self.recognize.setChecked(False)
+            QMessageBox.information(
+                self,
+                "Голоса",
+                "Сначала добавь свой образец голоса и модель Vosk Speaker.",
+            )
+            return
+        self.config.setValue("identify", enabled)
+        self.listener.identify = enabled
+
+    def enroll(self):
+        if self.busy:
+            return
+        if not speakers.MODEL.is_dir():
+            QMessageBox.warning(
+                self, "Голоса", "Установи модель Vosk Speaker по инструкции."
+            )
+            return
+        if self.waiting_name:
+            self.wake.setChecked(False)
+            self.toggle_name()
+        name, ok = QInputDialog.getText(
+            self,
+            "Добавить свой голос",
+            "Нажав OK, ты разрешаешь сохранить свой голосовой шаблон на этом NUC.\nСырая запись не сохраняется. Введи новое имя до 24 символов.",
+        )
+        name = name.strip()
+        if not ok or not name:
+            return
+        self.select(0)
+        self.enrolling = name
+        self.cancel.clear()
+        self.receiving = self.busy = True
+        self.enable_buttons(False)
+        self.mic.setText("  Стоп")
+        self.mic.setIcon(icon("stop", "#2b190d"))
+        self.show_reply(
+            "Подключаю микрофон",
+            "Дождись надписи «Слушаю». Скажи без пауз «За окном сегодня хорошая погода и я хочу поговорить с Домовым».",
+        )
+        self.listener.request("enroll")
+
+    def forget(self):
+        names = list(speakers.load())
+        if not names:
+            QMessageBox.information(self, "Голоса", "Сохранённых голосов нет.")
+            return
+        name, ok = QInputDialog.getItem(
+            self, "Удалить образец", "Чей голос забыть?", names, 0, False
+        )
+        if ok:
+            try:
+                speakers.store(name, None)
+                if not speakers.load():
+                    self.recognize.setChecked(False)
+            except OSError:
+                QMessageBox.warning(self, "Голоса", "Не удалось обновить файл.")
+
+    def toggle_name(self):
+        self.waiting_name = self.wake.isChecked()
+        self.wake.setText("Имя · вкл" if self.waiting_name else "Ждать имя")
+        if self.waiting_name:
+            self.show_reply(
+                "Включаю микрофон",
+                "Скажи «Домовой» отдельно. После надписи «Слушаю» задай вопрос. Для выключения нажми «Имя · вкл» или Esc.",
+            )
+            self.listener.request("wake")
+        else:
+            if self.handsfree:
+                self.end_live()
+            self.listener.close()
+            self.show_reply("Ожидание выключено", "Микрофон освобождён.")
+
+    def live_start(self):
+        if self.busy:
+            return
+        self.select(0)
+        self.handsfree = True
+        self.listen_next()
+
+    def listen_next(self):
+        self.receiving = True
+        self.cancel.clear()
+        self.busy = True
+        self.enable_buttons(False)
+        self.mic.setText("  Стоп")
+        self.mic.setIcon(icon("stop", "#2b190d"))
+        self.caption.setText("Подключаю микрофон")
+        self.hint.setText(
+            "Разговор    ·    «Стоп» или 12 секунд тишины — завершить    ·    Esc — выключить"
+        )
+        self.listener.request("hear")
+
+    def hearing(self, mode):
+        if mode == "wake":
+            self.caption.setText("Жду «Домовой»")
+        if mode in ("hear", "enroll"):
+            self.caption.setText("Слушаю…")
+
+    def heard(self, mode, text):
+        if mode == "enroll" and self.enrolling:
+            name, self.enrolling = self.enrolling, ""
+            vector, self.listener.sample = self.listener.sample, None
+            try:
+                if not vector:
+                    raise ValueError
+                speakers.store(name, vector)
+                self.recognize.setChecked(True)
+                self.show_reply(
+                    "Голос сохранён",
+                    f"Профиль «{name}» на этом устройстве. Совпадение не даёт прав управления.",
+                )
+            except (OSError, ValueError):
+                self.show_reply(
+                    "Не удалось добавить", "Проверь имя и попробуй фразу подлиннее."
+                )
+            self.idle()
+        elif mode == "wake" and self.waiting_name and not self.busy:
+            self.live_start()
+        elif mode == "barge" and self.handsfree:
+            self.stop()
+        elif mode == "hear" and self.handsfree:
+            self.receiving = False
+            value = desktop.normalize(text)
+            if not value or value in (
+                "стоп",
+                "хватит",
+                "закончи разговор",
+                "заверши разговор",
+                "отмена",
+                "выключи микрофон",
+                "новый разговор",
+                "очисти диалог",
+                "забудь разговор",
+            ):
+                if value == "выключи микрофон":
+                    self.wake.setChecked(False)
+                    self.toggle_name()
+                else:
+                    self.conversation.clear()
+                    self.end_live()
+                return
+            self.busy = False
+            self.start(text)
+
+    def end_live(self):
+        self.handsfree = False
+        self.listener.request("pause")
+        self.show_reply("Разговор завершён", "")
+        self.idle()
+
+    def audio_failed(self):
+        if self.enrolling:
+            self.enrolling = ""
+            self.idle()
+        self.waiting_name = False
+        self.wake.setChecked(False)
+        self.wake.setText("Ждать имя")
+        if self.handsfree:
+            self.stop()
+        self.show_reply(
+            "Микрофон недоступен", "Проверь вход звука. Ожидание имени выключено."
+        )
+
+    def enable_buttons(self, enabled):
+        for control in (self.dialog, self.live, self.clear, self.wake, self.send):
+            control.setEnabled(enabled)
+
     def dialog_start(self):
         if self.busy:
             return
@@ -677,7 +1158,7 @@ class Station(QWidget):
     def set_hint(self):
         self.hint.setText(
             (
-                ("ChatGPT   ·   " + brief(self.profile.currentText(), 21))
+                (self.provider + "   ·   " + brief(self.profile.currentText(), 21))
                 if self.cloud
                 else "Без облака"
             )
@@ -699,7 +1180,7 @@ class Station(QWidget):
         self.sound.setToolTip(text)
 
     def select(self, n):
-        if n and self.busy and self.dialog_left:
+        if n and self.busy and (self.dialog_left or self.handsfree or self.enrolling):
             self.stop()
         self.tab = n
         self.stack.setCurrentIndex(n)
@@ -743,6 +1224,14 @@ class Station(QWidget):
         self.entry.setFocus()
 
     def escape(self):
+        if self.waiting_name:
+            self.waiting_name = False
+            self.wake.setChecked(False)
+            self.wake.setText("Ждать имя")
+            self.listener.close()
+            if not self.busy:
+                self.show_reply("Ожидание выключено", "Микрофон освобождён.")
+                return
         if self.busy:
             self.stop()
         elif self.isFullScreen():
@@ -781,6 +1270,16 @@ class Station(QWidget):
             self.hint.setText(brief(str(exc), 65))
 
     def show_reply(self, caption, text):
+        if self.handsfree and caption == "Озвучиваю" and not self.cancel.is_set():
+            self.listener.request("barge")
+        elif self.listener.mode == "barge":
+            self.listener.request("pause")
+        if (
+            self.handsfree
+            and self.listener.label
+            and caption in ("На устройстве", "Gemini", "ChatGPT")
+        ):
+            caption += " · " + brief(self.listener.label, 12) + "?"
         self.caption.setText(caption)
         if text:
             self.message.setPlainText(text)
@@ -792,6 +1291,11 @@ class Station(QWidget):
             self.start("")
 
     def stop(self):
+        self.enrolling = ""
+        waiting = self.receiving
+        self.receiving = False
+        self.handsfree = False
+        self.listener.request("pause")
         self.dialog_left = 0
         self.cancel.set()
         p = self.process
@@ -801,12 +1305,22 @@ class Station(QWidget):
             except ProcessLookupError:
                 pass
         self.show_reply("Остановлено", "")
+        if waiting:
+            self.idle()
 
     def idle(self):
+        self.receiving = False
         self.update_profile()
         self.busy = False
-        self.dialog.setEnabled(True)
-        self.clear.setEnabled(True)
+        self.enable_buttons(True)
+        if self.handsfree and not self.cancel.is_set() and self.tab == 0:
+            self.listen_next()
+            return
+        self.handsfree = False
+        if self.waiting_name:
+            self.listener.request("wake")
+        else:
+            self.listener.close()
         if (
             self.dialog_left > 0
             and not self.cancel.is_set()
@@ -828,9 +1342,9 @@ class Station(QWidget):
         self.select(0)
         self.cancel.clear()
         self.busy = True
-        self.dialog.setEnabled(False)
-        self.clear.setEnabled(False)
-        self.send.setEnabled(False)
+        self.enable_buttons(False)
+        if self.listener.mode == "wake":
+            self.listener.request("pause")
         self.mic.setText("  Стоп")
         self.mic.setIcon(icon("stop", "#2b190d"))
         if self.dialog_left:
@@ -906,8 +1420,34 @@ class Station(QWidget):
                     self.dialog_left = 0
                     self.notice.emit("Диалог завершён", "Контекст очищен.")
                     return
+            phrase = desktop.normalize(text)
+            if phrase in ("открой медиатеку", "медиатека"):
+                self.dialog_left = 0
+                self.handsfree = False
+                self.page_requested.emit(6)
+                self.notice.emit("Медиатека", "Управляй очередью кнопками или голосом.")
+                return
+            if phrase in (
+                "играй из медиатеки",
+                "пауза медиатеки",
+                "следующая запись",
+                "предыдущая запись",
+                "останови медиатеку",
+            ):
+                self.media_requested.emit(
+                    {
+                        "играй из медиатеки": "Play",
+                        "пауза медиатеки": "Pause",
+                        "следующая запись": "Next",
+                        "предыдущая запись": "Previous",
+                        "останови медиатеку": "Stop",
+                    }[phrase]
+                )
+                self.notice.emit("Медиатека", "Команда передана локальному плееру.")
+                return
             action = desktop.POWER.get(desktop.normalize(text))
             if action:
+                self.handsfree = False
                 self.dialog_left = 0
                 self.power_requested.emit(action)
                 return
@@ -917,14 +1457,21 @@ class Station(QWidget):
                 "покажи прогноз",
             ):
                 self.dialog_left = 0
+                self.handsfree = False
                 self.weather_requested.emit()
                 return
-            src, answer = b.ask(text, self.cloud, child, self.conversation)
+            src, answer = b.ask(
+                text, self.cloud, child, self.conversation, self.provider
+            )
             if self.cancel.is_set():
                 return
             self.notice.emit(src, answer)
             if self.speak:
-                pcm = child(voice + ["--speech"], 15, answer[:500].encode())
+                pcm = child(
+                    voice + ["--speech", listening.VOICES.get(self.voice_name, "ru")],
+                    15,
+                    answer[:500].encode(),
+                )
                 self.notice.emit("Озвучиваю", "")
                 child(
                     [
@@ -942,6 +1489,7 @@ class Station(QWidget):
                 if not self.cancel.is_set():
                     self.notice.emit(src, "")
         except Exception as ex:
+            self.handsfree = False
             self.dialog_left = 0
             if not self.cancel.is_set():
                 self.notice.emit(
@@ -952,6 +1500,8 @@ class Station(QWidget):
             self.finished.emit()
 
     def closeEvent(self, ev):
+        self.waiting_name = False
+        self.listener.close()
         if self.busy:
             self.stop()
         super().closeEvent(ev)
@@ -1079,7 +1629,7 @@ if __name__ == "__main__":
     window.show()
     if "--preview" in sys.argv:
         app.processEvents()
-        for tab in (0, 1, 3, 4, 5):
+        for tab in (0, 1, 3, 4, 5, 6):
             window.select(tab)
             app.processEvents()
             window.grab().save(f"snapshots/panel-{tab}.png")

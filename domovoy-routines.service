@@ -1,0 +1,8 @@
+[Unit]
+Description=Run allowed Domovoy routines at station time
+ConditionPathExists=%h/.config/domovoy/daily.json
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Work/domovoy/extensions.py
+NoNewPrivileges=yes
+TimeoutStartSec=50

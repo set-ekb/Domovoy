@@ -1,0 +1,10 @@
+[Unit]
+Description=Domovoy optional private Telegram weather and clock
+ConditionPathExists=%h/.config/domovoy/telegram.json
+[Service]
+ExecStart=/usr/bin/python3 %h/Work/domovoy/channels.py telegram
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=1min
+[Install]
+WantedBy=default.target

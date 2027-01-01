@@ -32,3 +32,10 @@ __pycache__/
 /persona.txt
 /city.json
 /forecast.json
+
+/.vectors/
+/gemini.json
+/routines.json
+/telegram.json
+/speakers.json
+/daily.json

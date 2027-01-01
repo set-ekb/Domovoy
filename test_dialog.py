@@ -90,7 +90,15 @@ p.write_text(json.dumps(q))
     view.hero.clicked.emit()
     app.processEvents()
     assert view.tab == 5 and view.forecast.isVisible()
+    view.select(6)
+    assert view.tracks.count() == 0
     view.select(4)
+    view.arrange(1)
+    assert view.hero.layout().itemAt(1).layout().indexOf(view.clock) >= 0
+    view.arrange(0)
+    view.apply_theme("Хвоя")
+    assert "#0e1d20" in view.styleSheet()
+    view.apply_theme("Ночь")
     view.switch_profile(view.profile.findText("Инженер"))
     assert panel.characters.load()[0] == "Инженер"
     view.select(0)

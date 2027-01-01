@@ -1,0 +1,7 @@
+[Unit]
+Description=Check Domovoy daily routines
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=4s
+[Install]
+WantedBy=timers.target

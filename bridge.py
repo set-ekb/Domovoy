@@ -3,6 +3,9 @@
 import datetime as dt
 import json
 import services
+import memory
+import maintenance
+import extensions
 import characters
 import desktop
 import weather
@@ -57,13 +60,40 @@ def note(op, value=""):
 def local(text):
     cmd = re.sub("^домовой[ ,.!]+", "", text.strip(), flags=re.I).strip()
     s = cmd.lower().rstrip(" .?!")
+    if s in ("диагностика станции", "проверь станцию"):
+        return maintenance.check()
+    for prefix in (
+        "найди в памяти",
+        "поиск по смыслу",
+        "вспомни по смыслу",
+        "что ты помнишь о",
+        "что ты помнишь про",
+        "что ты помнишь обо мне",
+    ):
+        if s == prefix or s.startswith(prefix + " "):
+            query = s[len(prefix) :].strip()
+            return (
+                memory.recall(STATE / "domovoy/notes.db", query)
+                if query
+                else "Что искать в памяти?"
+            )
     for prefix, op in [("запомни", "add"), ("вспомни", "find")]:
         if re.match(prefix + r"(?:\b|$)", s):
             arg = cmd[len(prefix) :].lstrip(" ,:")
-            return note(op, arg) if arg or op == "find" else "Что запомнить?"
+            answer = note(op, arg) if arg or op == "find" else "Что запомнить?"
+            if op == "find" and arg and answer == "Нет заметок":
+                return memory.recall(STATE / "domovoy/notes.db", arg)
+            return answer
     if s in ("время", "сколько времени", "который час", "сколько сейчас времени"):
         return dt.datetime.now(zone()).strftime("%H:%M")
-    for handle in (services.handle, characters.handle, weather.answer, desktop.handle):
+    for handle in (
+        services.handle,
+        extensions.handle,
+        services.home_action,
+        characters.handle,
+        weather.answer,
+        desktop.handle,
+    ):
         result = handle(s)
         if result is not None:
             return result
@@ -97,7 +127,7 @@ def local(text):
     return None
 
 
-def ask(text, cloud, child, conversation=None):
+def ask(text, cloud, child, conversation=None, provider="ChatGPT"):
     if text.lower().strip(" .!?") in (
         "новый разговор",
         "забудь разговор",
@@ -135,11 +165,16 @@ def ask(text, cloud, child, conversation=None):
         + text
     )
     try:
-        out = child([str(BASE / "cloud")], 100, prompt.encode()).decode().strip()
+        if provider == "Gemini":
+            out = services.gemini(prompt)
+        elif provider == "ChatGPT":
+            out = child([str(BASE / "cloud")], 100, prompt.encode()).decode().strip()
+        else:
+            raise ValueError("Неизвестный провайдер")
         if out:
             if conversation:
                 conversation.remember(version, text, out)
-            return "ChatGPT", out
+            return provider, out
     except (RuntimeError, subprocess.TimeoutExpired):
         pass
-    raise RuntimeError("ChatGPT не ответил. Локальные команды продолжают работать.")
+    raise RuntimeError(f"{provider} не ответил. Локальные команды продолжают работать.")

@@ -254,6 +254,14 @@ def handle(s):
             "состояние компьютера",
         ):
             return status()
+        pages = {
+            "открой ютуб": "https://www.youtube.com/",
+            "открой youtube": "https://www.youtube.com/",
+            "открой яндекс музыку": "https://music.yandex.ru/",
+        }
+        if s in pages:
+            dispatch("omarchy", "launch", "browser", pages[s])
+            return "Передал ссылку браузеру."
         if s in LAUNCH:
             dispatch("omarchy", "launch", LAUNCH[s])
             return "Запрос на запуск отправлен."

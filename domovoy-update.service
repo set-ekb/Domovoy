@@ -1,0 +1,7 @@
+[Unit]
+Description=Optional fast-forward of a clean Domovoy main checkout
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/Work/domovoy/updater.py --apply
+NoNewPrivileges=yes
+TimeoutStartSec=150

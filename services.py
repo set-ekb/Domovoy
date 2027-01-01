@@ -193,3 +193,104 @@ def handle(s):
         except (OSError, ValueError):
             return "Добавьте собственные команды в commands.json."
     return None
+
+
+def private_json(name):
+    f = CONFIG / name
+    if f.is_symlink() or f.stat().st_mode & 0o077 or f.stat().st_size > 65536:
+        raise ValueError("Требуется личный файл с правами 600.")
+    obj = json.loads(f.read_text())
+    if not isinstance(obj, dict):
+        raise ValueError("Неверные настройки")
+    return obj
+
+
+def gemini_settings():
+    try:
+        cfg = private_json("gemini.json")
+        if re.fullmatch(r"gemini-[a-zA-Z0-9._-]+", cfg["model"]) and re.fullmatch(
+            r"[A-Za-z0-9_-]{12,256}", cfg["key"]
+        ):
+            return cfg
+    except (KeyError, TypeError, ValueError, OSError):
+        pass
+    return None
+
+
+def post(url, headers, body, timeout):
+    req = urllib.request.Request(
+        url,
+        headers={**headers, "Content-Type": "application/json"},
+        data=json.dumps(body).encode(),
+        method="POST",
+    )
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+    with op.open(req, timeout=timeout) as res:
+        return json.loads(res.read(262144))
+
+
+def gemini(prompt):
+    cfg = gemini_settings()
+    if not cfg:
+        raise ValueError("Проверь gemini.json, модель и ключ API.")
+    try:
+        data = post(
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            + cfg["model"]
+            + ":generateContent",
+            {"x-goog-api-key": cfg["key"]},
+            {"contents": [{"role": "user", "parts": [{"text": prompt}]}]},
+            25,
+        )
+        parts = data["candidates"][0]["content"]["parts"]
+        return " ".join(
+            p["text"] for p in parts if "text" in p and not p.get("thought")
+        ).strip()[:3000]
+    except (ValueError, TypeError, OSError, KeyError, IndexError, AttributeError):
+        raise RuntimeError("Gemini недоступен") from None
+
+
+def home_action(text):
+    """Local allowlist. Only named lamps and explicitly registered scenes."""
+    m = re.fullmatch(
+        r"(включи свет|выключи свет|сценарий дома|запусти сцену)(?: в)? (.+)", text
+    )
+    if not m:
+        return None
+    try:
+        cfg = private_json("home.json")
+        url = urllib.parse.urlsplit(cfg["url"])
+        if (
+            url.scheme != "https"
+            or not url.hostname
+            or url.username
+            or url.password
+            or url.path not in ("", "/")
+            or url.query
+            or url.fragment
+        ):
+            raise ValueError
+        scene = m[1] in ("сценарий дома", "запусти сцену")
+        domain = "scene" if scene else "light"
+        action = "turn_off" if m[1] == "выключи свет" else "turn_on"
+        alias = m[2]
+        ids = cfg.get("scenes" if scene else "lights", {}).get(alias)
+        if not ids:
+            return "Такой комнаты или сцены нет в списке разрешённых."
+        if isinstance(ids, str):
+            ids = [ids]
+        if (
+            not isinstance(ids, list)
+            or not 1 <= len(ids) <= 32
+            or not all(re.fullmatch(domain + r"\.[a-z0-9_]+", x) for x in ids)
+        ):
+            raise ValueError
+        post(
+            cfg["url"].rstrip("/") + f"/api/services/{domain}/{action}",
+            {"Authorization": "Bearer " + cfg["token"]},
+            {"entity_id": ids},
+            6,
+        )
+        return "Home Assistant принял команду для «" + alias + "»."
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "Нет подтверждения от Home Assistant. Проверь home.json и подключение."

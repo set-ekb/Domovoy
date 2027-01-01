@@ -1,0 +1,26 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Домовой · Пульт</title>
+<style>
+*{box-sizing:border-box} body{margin:auto;padding:7vh 5vw;color:#f7f4ee;background:#11121a;font:18px system-ui;max-width:590px}
+header{display:flex;align-items:center;gap:12px;color:#ffb478;font-weight:700}svg{width:32px;height:32px}
+article{background:linear-gradient(145deg,#242d51,#303356,#594253);border-radius:25px;padding:24px;margin:32px 0}
+time{font-size:clamp(64px,18vw,90px);letter-spacing:-.05em;font-weight:650}
+p{margin:12px 0;line-height:1.5}section{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{font:600 18px system-ui;border:0;border-radius:16px;color:#faf4ed;background:#292b35;padding:23px 0}
+button:nth-child(2){color:#301d10;background:#ffb277}button:active{opacity:.66}
+small{display:block;font-size:15px;color:#b3b4c1;margin-top:25px}</style>
+<header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой</header>
+<article><time>– –</time><p>Подключаюсь…</p></article>
+<h3>Медиатека</h3><section><button data-op="prev">Назад</button><button data-op="play">Играть</button><button data-op="pause">Пауза</button><button data-op="next">Далее</button></section><small>Пульт действует 15 минут</small>
+<script>
+const key=location.hash.slice(1), statusText=document.querySelector('small');
+history.replaceState(null,'','/');
+async function request(op='info'){
+try{
+let r=await fetch('/'+op,{method:op==='info'?'GET':'POST',headers:{'X-Domovoy':key}});
+if(!r.ok)throw Error();
+if(op==='info'){let d=await r.json();document.querySelector('time').textContent=d.time;document.querySelector('p').textContent=d.weather;}
+else statusText.textContent='Команда передана';
+}catch{statusText.textContent='Нет связи. Открой пульт заново на станции.';}}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>request(b.dataset.op));
+request();setInterval(()=>request(),30000);
+</script></html>
