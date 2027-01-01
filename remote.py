@@ -65,6 +65,21 @@ def address():
     raise OSError("Нет локального адреса")
 
 
+class PhoneServer(HTTPServer):
+    last_seen = None
+    last_ping = None
+
+    def status(self):
+        now = time.monotonic()
+        if self.last_ping is not None and now - self.last_ping < 8:
+            return "Сигнал с телефона получен"
+        if self.last_seen is None:
+            return "Жду подключения телефона"
+        if now - self.last_seen < 20:
+            return "Телефон на связи"
+        return "Открой пульт на телефоне для проверки связи"
+
+
 def serve(host, info, control, lifetime=900, *, playlist=None):
     key = secrets.token_urlsafe(24)
     expires = time.monotonic() + lifetime
@@ -110,7 +125,9 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
                 data = dict(info())
                 if playlist:
                     data["media"] = playlist.status
-                return self.reply(200, json.dumps(data).encode())
+                self.reply(200, json.dumps(data).encode())
+                self.server.last_seen = time.monotonic()
+                return
             if self.path == "/queue" and playlist:
                 return self.reply(200, json.dumps(playlist.titles).encode())
             self.reply(403)
@@ -121,6 +138,9 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
                 or self.headers.get("Origin") != "http://" + authority
             ):
                 return self.reply(403)
+            if self.path == "/ping":
+                self.server.last_ping = self.server.last_seen = time.monotonic()
+                return self.reply(204)
             cmd = ACTIONS.get(self.path)
             if cmd:
                 control(cmd)
@@ -133,7 +153,7 @@ def serve(host, info, control, lifetime=900, *, playlist=None):
                     return self.reply(204)
             self.reply(403)
 
-    server = HTTPServer((host, 0), Request)
+    server = PhoneServer((host, 0), Request)
     authority = f"{host}:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, args=(0.15,), daemon=True)
     thread.start()

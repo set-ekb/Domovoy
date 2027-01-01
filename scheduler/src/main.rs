@@ -122,6 +122,9 @@ fn dispatch(t: &Timers, v: &Value, now: &jiff::Zoned) -> Result<Value, String> {
             return Ok(json!({"items":t.list(),"watch":t.stopwatch.snapshot(),
             "ring":t.ringing_item(),"now":ts,"zone":now.time_zone().iana_name()}));
         }
+        "restore_preview" | "restore_missing" => {
+            return t.restore(&v["items"], now, op == "restore_missing");
+        }
         "voice" => {
             let s = fastcmd::command_for_phrase(v["text"].as_str().unwrap_or(""), "Домовой");
             let reply = if let Some(action) = t.stopwatch.command(&s) {
@@ -228,9 +231,10 @@ fn main() -> io::Result<()> {
         conn.set_read_timeout(timeout)?;
         conn.set_write_timeout(timeout)?;
         let mut line = String::new();
-        if BufReader::new((&conn).take(16384))
+        if BufReader::new((&conn).take(524_288))
             .read_line(&mut line)
             .is_err()
+            || !line.ends_with('\n')
         {
             continue;
         }

@@ -128,34 +128,36 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def home_endpoint(address, token):
+    """Credentials are only sent to an explicit HTTPS origin without a path."""
+    if not isinstance(address, str) or not re.fullmatch(
+        r"https://(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?/?", address
+    ):
+        raise ValueError("Нужен адрес HTTPS без пути.")
+    url = urllib.parse.urlsplit(address)
+    if not url.hostname or url.port == 0:
+        raise ValueError("Проверь адрес и порт.")
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,4096}", token):
+        raise ValueError("Проверь токен доступа.")
+    return address.rstrip("/"), {"Authorization": "Bearer " + token}
+
+
 def sensor(alias):
     path = CONFIG / "home.json"
     if not path.is_file():
-        return "Home Assistant не подключён. Добавьте домашние датчики в home.json."
+        return "Home Assistant не подключён. Открой «Сервисы → Умный дом»."
     try:
-        if path.stat().st_mode & 0o077:
-            return "Ограничьте доступ к home.json правами 600."
-        cfg = json.loads(path.read_text())
-        entity = cfg["sensors"].get(alias)
+        cfg = private_json("home.json")
+        sensors = cfg.get("sensors", {})
+        if not sensors:
+            return "Нет разрешённых датчиков. Открой «Сервисы → Умный дом»."
+        entity = sensors.get(alias)
         if not entity:
-            return "Доступные датчики: " + ", ".join(cfg["sensors"])
-        url = urllib.parse.urlsplit(cfg["url"])
-        if (
-            url.scheme != "https"
-            or not url.hostname
-            or url.username
-            or url.password
-            or url.path not in ("", "/")
-            or url.query
-            or url.fragment
-        ):
-            return "Для датчиков укажите адрес HTTPS без пути."
+            return "Доступные датчики: " + ", ".join(sensors)
+        root, headers = home_endpoint(cfg["url"], cfg["token"])
         if not re.fullmatch(r"(binary_sensor|sensor)\.[a-z0-9_]+", entity):
             return "Допустимы только датчики."
-        req = urllib.request.Request(
-            cfg["url"].rstrip("/") + "/api/states/" + entity,
-            headers={"Authorization": "Bearer " + cfg["token"]},
-        )
+        req = urllib.request.Request(root + "/api/states/" + entity, headers=headers)
         op = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
         with op.open(req, timeout=4) as result:
             value = json.loads(result.read(65536))
@@ -333,20 +335,7 @@ def home_action(text, previous=None, remember=None):
         return None
     try:
         cfg = private_json("home.json")
-        url = urllib.parse.urlsplit(cfg["url"])
-        if (
-            url.scheme != "https"
-            or not url.hostname
-            or url.username
-            or url.password
-            or url.path not in ("", "/")
-            or url.query
-            or url.fragment
-            or not cfg["token"]
-        ):
-            raise ValueError
-        root = cfg["url"].rstrip("/")
-        headers = {"Authorization": "Bearer " + cfg["token"]}
+        root, headers = home_endpoint(cfg["url"], cfg["token"])
         scene = request.action == "scene"
         domain = "scene" if scene else "light"
         mapping = cfg.get("scenes" if scene else "lights", {})
@@ -395,6 +384,6 @@ def home_action(text, previous=None, remember=None):
             remember(request)
         return answer
     except FileNotFoundError:
-        return "Home Assistant не подключён. Добавь комнаты в home.json."
+        return "Home Assistant не подключён. Открой «Сервисы → Умный дом»."
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "Нет подтверждения от Home Assistant. Проверь home.json и подключение."

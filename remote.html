@@ -44,6 +44,8 @@ meter{width:100%;height:14px;accent-color:#8bcfc1}
 footer{margin-top:18px;color:#9ea1b2;font-size:13px}
 </style>
 <header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M2 10L12 2L22 10V20Q22 22 20 22H4Q2 22 2 20Z M7 13V16M12 10V19M17 13V16"/></svg>Домовой<span id="link">Подключаюсь…</span></header>
+<button id="ping" data-op="ping" disabled style="margin-top:14px;width:100%">Проверить связь с экраном</button>
+<small id="pong" role="status"></small>
 <article><time>– –</time><p id="weather">Получаю прогноз…</p><p id="tomorrow"></p></article>
 <div class="line"><h2>Медиатека</h2><button id="stop" data-op="stop" disabled>Стоп</button></div>
 <div id="playing">Загружаю очередь…</div>
@@ -142,12 +144,13 @@ async function request(op,method='GET'){
 }
 function controls(enabled){
   online=enabled;
-  buttons.forEach(b=>b.disabled=!enabled||!tracks?.length);
+  buttons.forEach(b=>b.disabled=!enabled||(b.dataset.op!=='ping'&&!tracks?.length));
   el('tracks').querySelectorAll('button').forEach(b=>b.disabled=!enabled);
 }
 function offline(){
   el('link').textContent=closed?'Сеанс завершён':'Нет связи';
   el('notice').textContent='Проверь пульт на станции.';
+  el('pong').textContent='';
   controls(false);
   tracks=null;
   el('search').value='';
@@ -158,12 +161,15 @@ function offline(){
   progress.value=0;
 }
 async function command(op){
-  if(closed||!online||busy||!tracks?.length)return;
+  if(closed||!online||busy||(op!=='ping'&&!tracks?.length))return;
   busy=true;
   controls(false);
   try{
     await request(op,'POST');
-    el('notice').textContent='Команда передана';
+    if(op==='ping'){
+      el('pong').textContent='Сигнал получен. Посмотри на экран станции.';
+      setTimeout(()=>el('pong').textContent='',8000);
+    }else el('notice').textContent='Команда передана';
     if(closed)return;
     if(op.startsWith('track/'))el('queue').open=false;
     controls(true);

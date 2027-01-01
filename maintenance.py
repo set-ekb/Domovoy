@@ -1,5 +1,6 @@
-"""Bounded health checks and reversible restoration of user-selected notes."""
+"""Bounded health checks and restoration of selected notes and events."""
 
+import json
 import shutil
 import sqlite3
 import subprocess as sp
@@ -45,6 +46,32 @@ def check():
         + (", ".join(n for n, v in checks if not v) or "всё подключено")
         + "."
     )
+
+
+def preview_schedule(archive, schedule):
+    """Keep the exact preview in memory so an archive swap cannot change the selection."""
+    name = "domovoy-schedule/agenda.json"
+    limit = 256 * 1024
+    with zipfile.ZipFile(archive) as z:
+        matches = [item for item in z.infolist() if item.filename == name]
+        if len(matches) != 1 or not 0 < matches[0].file_size <= limit:
+            raise ValueError("Нет подходящего расписания.")
+        with z.open(matches[0]) as f:
+            raw = f.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Превышен размер расписания.")
+    rows = json.loads(raw.decode("utf-8"))
+    if not isinstance(rows, list) or len(rows) > 256:
+        raise ValueError("Проверь формат расписания.")
+    return schedule("restore_preview", items=rows)
+
+
+def restore_schedule(state, items, schedule):
+    if not items:
+        return 0
+    services.backup(state)
+    result = schedule("restore_missing", items=items)
+    return result["count"]
 
 
 def restore(state, archive):

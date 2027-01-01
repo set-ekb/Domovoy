@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QListWidget,
+    QListWidgetItem,
 )
 from PySide6.QtCore import Qt, QSize, QTimer, Signal, QSettings, QElapsedTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QPixmap
@@ -138,6 +139,55 @@ def when(i, now, zone):
 
 def brief(t, n=48):
     return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def choose_events(parent, preview, zone):
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("Домовой · вернуть расписание")
+    dialog.resize(730, 530)
+    box = column(dialog, 20, 14)
+    info = label(
+        "Выбери события. Пропущено повторов, выключенных и истёкших записей — "
+        + str(preview["skipped"])
+        + ". Перед добавлением создам копию. Текущие записи останутся на месте.",
+        18,
+    )
+    info.setWordWrap(True)
+    box.addWidget(info)
+    view = QListWidget()
+    view.setAccessibleName("События из архива")
+    view.setStyleSheet(
+        "QListWidget{background:#1c1d24;border-radius:14px;}"
+        "QListWidget::item{padding:10px;} QListWidget::indicator{width:24px;height:24px;}"
+    )
+    kinds = {"timer": "Таймер", "alarm": "Будильник", "reminder": "Напоминание"}
+    for item in preview["items"]:
+        if item.get("paused_s") is not None:
+            stamp = "Пауза " + dur(item["paused_s"])
+        else:
+            deadlines = [item["fire_at"]] if item["enabled"] else []
+            if item.get("snooze_at"):
+                deadlines.append(item["snooze_at"])
+            stamp = datetime.fromtimestamp(min(deadlines), zone).strftime("%d.%m.%Y %H:%M:%S")
+        if item.get("repeat_days") or item.get("reminder_interval"):
+            stamp += " · повтор"
+        text = " · ".join(filter(None, [kinds[item["kind"]], stamp, item["label"]]))
+        row_item = QListWidgetItem(text, view)
+        row_item.setCheckState(Qt.Checked)
+    box.addWidget(view, 1)
+    buttons = row()
+    buttons.addWidget(button("Отмена", dialog.reject), 1)
+    buttons.addWidget(button("Добавить выбранные", dialog.accept), 1)
+    box.addLayout(buttons)
+    try:
+        if dialog.exec() != QDialog.Accepted:
+            return []
+        return [
+            obj for n, obj in enumerate(preview["items"])
+            if view.item(n).checkState() == Qt.Checked
+        ]
+    finally:
+        dialog.deleteLater()
 
 
 class Station(QWidget):
@@ -469,6 +519,7 @@ class Station(QWidget):
             row2.addWidget(button(title, lambda cmd=cmd: self.start(cmd)), 1)
         tools.addLayout(row2)
         home_controls = row(8)
+        home_controls.addWidget(button("Умный дом", self.setup_home))
         home_controls.addWidget(
             button("Комнаты и сцены", lambda: self.start("комнаты и сцены"))
         )
@@ -493,6 +544,7 @@ class Station(QWidget):
         copies.addWidget(self.archive)
         copies.addWidget(button("Вернуть заметки из ZIP", self.restore_notes))
         tools.addLayout(copies)
+        tools.addWidget(button("Вернуть расписание из ZIP", self.restore_schedule))
         self.archive_status = label(
             "Архив останется в домашней папке. Пароли не копируются.", 16, "#bdc2cd"
         )
@@ -663,6 +715,7 @@ class Station(QWidget):
         self.refresh()
         for key, fn in [
             ("F8", self.toggle_weather),
+            ("F9", self.phone),
             ("F4", self.talk),
             ("F6", self.screen_button.click),
             ("Escape", self.escape),
@@ -733,6 +786,41 @@ class Station(QWidget):
         except OSError:
             self.playing.setText("Не удалось сохранить список.")
 
+    def restore_schedule(self):
+        if self.busy:
+            return
+        if self.waiting_name:
+            self.wake.setChecked(False)
+            self.toggle_name()
+        selected, _ = QFileDialog.getOpenFileName(
+            self, "Вернуть расписание", str(b.STATE / "domovoy-backups"), "Архив (*.zip)"
+        )
+        if not selected:
+            return
+        try:
+            preview = maintenance.preview_schedule(selected, b.schedule)
+            if not preview["items"]:
+                self.archive_status.setText("Нет новых событий. Расписание не изменилось.")
+                return
+            rows = choose_events(self, preview, self.zone)
+        except Exception:
+            self.archive_status.setText(
+                "Не удалось прочитать расписание. Проверь ZIP и версию службы."
+            )
+            return
+        if not rows:
+            return
+        try:
+            count = maintenance.restore_schedule(b.STATE, rows, b.schedule)
+            self.archive_status.setText(
+                f"Добавлено событий — {count}. Прежнее расписание сохранено в копии."
+            )
+            self.refresh()
+        except Exception:
+            self.archive_status.setText(
+                "Нет подтверждения восстановления. Проверь расписание и папку копий."
+            )
+
     def restore_notes(self):
         selected, _ = QFileDialog.getOpenFileName(
             self,
@@ -761,7 +849,17 @@ class Station(QWidget):
                 "Не удалось вернуть записи. Проверь архив и доступ к базе."
             )
 
-    def phone(self):
+    def setup_home(self):
+        if self.busy:
+            return
+        if self.waiting_name:
+            self.wake.setChecked(False)
+            self.toggle_name()
+        import home_setup
+
+        home_setup.show(self)
+
+    def phone(self, *, start_now=False):
         if self.busy:
             return
         if self.waiting_name:
@@ -775,8 +873,13 @@ class Station(QWidget):
             18,
         )
         info.setWordWrap(True)
-        info.setFixedWidth(420)
+        info.setFixedWidth(510)
         panel.addWidget(info)
+        link = label("", 22, PEACH, 700)
+        link.setWordWrap(True)
+        link.setFixedWidth(510)
+        link.setAlignment(Qt.AlignCenter)
+        panel.addWidget(link)
         titles = QCheckBox("Показать названия записей на телефоне")
         titles.setToolTip("По умолчанию пульт показывает только номера записей.")
         panel.addWidget(titles)
@@ -807,7 +910,7 @@ class Station(QWidget):
                     playlist=playlist,
                 )
                 png = sp.check_output(
-                    ["qrencode", "-s", "6", "-o", "-", "-t", "PNG"],
+                    ["qrencode", "-s", "10", "-o", "-", "-t", "PNG"],
                     input=url.encode(),
                     timeout=3,
                 )
@@ -816,13 +919,21 @@ class Station(QWidget):
                     raise ValueError
                 qr.setPixmap(img)
                 info.setText(
-                    "Отсканируй код в той же сети. Закрытие этого окна сразу отключит пульт. Доступны плеер, прогноз, показатели системы и число событий."
+                    "Подключись к тому же доверенному Wi-Fi. Открой камеру, отсканируй QR-код и нажми «Проверить связь с экраном». HTTP без шифрования. Закрытие окна отключит пульт."
                 )
                 start.hide()
                 titles.hide()
-                progress.timeout.connect(lambda: playlist.refresh(self.library))
+                def tick():
+                    playlist.refresh(self.library)
+                    left = max(0, timeout.remainingTime() // 1000)
+                    link.setText(server.status() + "   ·   " + dur(left))
+                    qr.setVisible(server.last_seen is None or code.isChecked())
+                    code.setVisible(server.last_seen is not None)
+
+                progress.timeout.connect(tick)
                 progress.start(1000)
                 timeout.start(900000)
+                tick()
             except Exception:
                 if server:
                     remote.close(server)
@@ -831,10 +942,15 @@ class Station(QWidget):
                     "Не удалось открыть пульт. Проверь сеть и наличие qrencode."
                 )
 
+        code = QCheckBox("Снова показать QR-код")
+        code.hide()
+        panel.addWidget(code)
         start = button("Включить на 15 минут", launch)
         panel.addWidget(start)
         panel.addWidget(button("Закрыть", dialog.reject))
         try:
+            if start_now:
+                launch()
             dialog.exec()
         finally:
             progress.stop()
@@ -2054,6 +2170,8 @@ if __name__ == "__main__":
     app.setStyleSheet(STYLE)
     window = Station()
     window.show()
+    if "--phone" in sys.argv and "--preview" not in sys.argv:
+        QTimer.singleShot(0, lambda: window.phone(start_now=True))
     if "--preview" in sys.argv:
         app.processEvents()
         for tab in (0, 1, 3, 4, 5, 6):

@@ -1,5 +1,8 @@
 //! Нативные таймеры, будильники и напоминания на колонке (полностью без Алисы и облака).
 
+#[path = "../restore.rs"]
+mod restore;
+
 use crate::settings::{rand_hex, write_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
