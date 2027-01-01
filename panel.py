@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QCheckBox,
     QSizePolicy,
+    QSlider,
     QTextBrowser,
     QMessageBox,
     QInputDialog,
@@ -393,6 +394,32 @@ class Station(QWidget):
         ]:
             controls.addWidget(button(title, lambda cmd=cmd: self.play_key(cmd)), 1)
         music.addLayout(controls)
+        gain = row()
+        self.music_level = QSlider(Qt.Horizontal)
+        self.music_level.setRange(0, 100)
+        self.music_level.setAccessibleName("Громкость медиатеки")
+        self.music_level.setStyleSheet(
+            "QSlider::groove:horizontal{height:6px;background:#3b3d49;border-radius:3px}"
+            "QSlider::sub-page:horizontal{background:#ffab70;border-radius:3px}"
+            "QSlider::handle:horizontal{width:20px;margin:-7px 0;border-radius:10px;background:#ffd4b3}"
+        )
+        self.music_level.setValue(self.config.value("musicVolume", 42, type=int))
+        level_text = label("", 18, PEACH, 650)
+        level_text.setFixedWidth(64)
+        def set_level(percent):
+            self.library.set_volume(percent)
+            level_text.setText(f"{percent}%")
+        self.music_level.valueChanged.connect(set_level)
+        self.music_level.valueChanged.connect(lambda v: self.config.setValue("musicVolume", v))
+        set_level(self.music_level.value())
+        gain.addWidget(label("Музыка", 18))
+        gain.addWidget(self.music_level, 1)
+        gain.addWidget(level_text)
+        self.quiet_music = QCheckBox("Тише при разговоре")
+        self.quiet_music.setChecked(self.config.value("quietMusic", True, type=bool))
+        self.quiet_music.toggled.connect(self.quiet_changed)
+        gain.addWidget(self.quiet_music)
+        music.addLayout(gain)
         library_actions = row(8)
         library_actions.addWidget(button("Добавить файлы", self.pick_music, "plus"))
         library_actions.addWidget(button("Очистить очередь", self.clear_tracks))
@@ -865,11 +892,14 @@ class Station(QWidget):
         if self.waiting_name:
             self.wake.setChecked(False)
             self.toggle_name()
+        import phone_access
+
+        device = phone_access.Device()
         dialog = QDialog(self)
         dialog.setWindowTitle("Домовой · пульт телефона")
         panel = column(dialog, 22)
         info = label(
-            "Пульт откроет звук, плеер, ввод с телефона и создание событий на 15 минут. Используй только доверенный Wi-Fi. Соединение по HTTP без шифрования.",
+            "Пульт на 15 минут. Сводка станции доступна всегда. Сними все галочки для режима просмотра. Только для домашней сети.",
             18,
         )
         info.setWordWrap(True)
@@ -880,17 +910,33 @@ class Station(QWidget):
         link.setFixedWidth(510)
         link.setAlignment(Qt.AlignCenter)
         panel.addWidget(link)
+        choices = {}
+        for scope, caption in (("sound", "Громкость, плеер и очередь"),
+                               ("chat", "Чат и голосовой ввод"),
+                               ("agenda", "Расписание и новые события")):
+            box = QCheckBox(caption)
+            box.setChecked(True)
+            choices[scope] = box
+            panel.addWidget(box)
         titles = QCheckBox("Показать названия записей на телефоне")
+        choices["sound"].toggled.connect(titles.setEnabled)
         titles.setToolTip("По умолчанию пульт показывает только номера записей.")
         panel.addWidget(titles)
         qr = QLabel()
         qr.setAlignment(Qt.AlignCenter)
         panel.addWidget(qr)
+        remember = QCheckBox("Запомнить этот браузер на 30 дней")
+        remember.hide()
+        panel.addWidget(remember)
         server = None
         shown = None
         decision = row()
         def decide(accept):
-            if server and shown and server.pairing.decide(shown, accept):
+            if server and shown and server.pairing.decide(
+                shown, accept, remember=remember.isVisible() and remember.isChecked()
+            ):
+                remember.hide()
+                remember.setChecked(False)
                 allow.hide()
                 deny.hide()
                 link.setText("Подключение разрешено" if accept else "Запрос отклонён")
@@ -907,14 +953,41 @@ class Station(QWidget):
         timeout.timeout.connect(dialog.reject)
         progress = QTimer(dialog)
 
+        def forget_phone():
+            if server:
+                server.pairing.end()
+            try:
+                device.revoke()
+            except OSError:
+                info.setText("Не удалось удалить разрешение. Проверь права на каталог phone.")
+                return
+            if server:
+                dialog.reject()
+            else:
+                revoke.hide()
+                link.setText("Доступ отозван")
+
+        revoke = button("Забыть телефон", forget_phone)
+        revoke.setVisible(bool(device.read()))
+        panel.addWidget(revoke)
+
         def launch():
             nonlocal server
             start.setEnabled(False)
             try:
+                tls = phone_access.tls_context()
+            except (OSError, ValueError):
+                info.setText("Проверь сертификат и права на ключ в каталоге phone. HTTPS обязателен при наличии файлов.")
+                start.setEnabled(True)
+                return
+            try:
                 import mobile
+                scopes = {name for name, box in choices.items() if box.isChecked()}
+                if "sound" in scopes and titles.isChecked():
+                    scopes.add("titles")
                 sampler = monitor.System()
                 playlist = remote.Playlist(
-                    self.library.files, self.track_requested.emit, titles.isChecked()
+                    self.library.files, self.track_requested.emit, "titles" in scopes
                 )
                 playlist.refresh(self.library)
                 server, url = remote.serve(
@@ -924,6 +997,9 @@ class Station(QWidget):
                     ),
                     self.media_requested.emit,
                     playlist=playlist,
+                    scopes=scopes,
+                    tls=tls,
+                    device=device if tls else None,
                     station=mobile.Controls(self.zone, self.provider if self.cloud else None),
                 )
                 png = sp.check_output(
@@ -935,16 +1011,33 @@ class Station(QWidget):
                 if not img.loadFromData(png):
                     raise ValueError
                 qr.setPixmap(img)
-                info.setText(
-                    "Сканируй QR в домашнем Wi-Fi. Сверь цифры для доступа к звуку, плееру, созданию событий и чату. HTTP без шифрования."
-                )
+                access = {"sound": "звук и плеер", "chat": "чат и голос",
+                          "agenda": "события", "titles": "названия записей"}
+                def describe():
+                    names = ["сводка"] + [title for scope, title in access.items()
+                                           if scope in server.pairing.scopes]
+                    caption = ("HTTPS · " + url.split("/#")[0] if tls
+                               else "HTTP без шифрования · только домашний Wi-Fi")
+                    info.setText(caption + "\nДоступно — " + ", ".join(names)
+                                 + ("" if server.pairing.approved else "\nСканируй QR и сверь цифры на обоих экранах."))
+                describe()
                 start.hide()
+                for box in choices.values():
+                    box.hide()
                 titles.hide()
                 def tick():
                     nonlocal shown
                     playlist.refresh(self.library)
                     left = max(0, timeout.remainingTime() // 1000)
-                    shown = server.pairing.challenge()
+                    challenge = server.pairing.challenge()
+                    if challenge != shown:
+                        remember.setChecked(False)
+                    shown = challenge
+                    if server.pairing.approved:
+                        describe()
+                    remember.setVisible(bool(tls and shown))
+                    if server.pairing.saved or server.pairing.resumed:
+                        revoke.show()
                     for control in (allow, deny):
                         control.setVisible(bool(shown))
                     state = "Сверь код   " + shown[1] if shown else server.status()
@@ -959,9 +1052,8 @@ class Station(QWidget):
                 if server:
                     remote.close(server)
                     server = None
-                info.setText(
-                    "Не удалось открыть пульт. Проверь сеть и наличие qrencode."
-                )
+                start.setEnabled(True)
+                info.setText("Не удалось открыть пульт. Проверь сеть, свободный порт и qrencode.")
 
         start = button("Включить на 15 минут", launch)
         panel.addWidget(start)
@@ -1279,6 +1371,7 @@ class Station(QWidget):
         self.enrolling = name
         self.cancel.clear()
         self.receiving = self.busy = True
+        self.library.duck(self.quiet_music.isChecked())
         self.enable_buttons(False)
         self.mic.setText("  Стоп")
         self.mic.setIcon(icon("stop", "#2b190d"))
@@ -1491,7 +1584,12 @@ class Station(QWidget):
         self.handsfree = True
         self.listen_next()
 
+    def quiet_changed(self, active):
+        self.config.setValue("quietMusic", active)
+        self.library.duck(active and (self.receiving or self.caption.text() == "Озвучиваю"))
+
     def listen_next(self):
+        self.library.duck(self.quiet_music.isChecked())
         self.receiving = True
         self.cancel.clear()
         self.busy = True
@@ -1575,6 +1673,7 @@ class Station(QWidget):
         self.idle()
 
     def audio_failed(self):
+        self.library.duck(False)
         if self.listener.neural:
             self.listener.neural = False
             self.enhanced.blockSignals(True)
@@ -1743,6 +1842,8 @@ class Station(QWidget):
 
     def show_reply(self, caption, text):
         self.journal.add(caption)
+        if caption == "Озвучиваю" and not self.cancel.is_set():
+            self.library.duck(self.quiet_music.isChecked())
         if self.handsfree and caption == "Озвучиваю" and not self.cancel.is_set():
             self.listener.request("barge")
         elif self.listener.mode == "barge":
@@ -1764,6 +1865,8 @@ class Station(QWidget):
             self.start("")
 
     def stop(self, relisten=False):
+        if not relisten:
+            self.library.duck(False)
         self.relisten = relisten
         self.single = False
         self.enrolling = ""
@@ -1808,6 +1911,7 @@ class Station(QWidget):
     def idle(self):
         pending, self.pending_frame = self.pending_frame, None
         if pending is not None and not self.cancel.is_set() and self.isVisible():
+            self.library.duck(False)
             if self.review_frame(*pending):
                 return
         self.receiving = False
@@ -1845,6 +1949,7 @@ class Station(QWidget):
             self.start("")
             return
         self.dialog_left = 0
+        self.library.duck(False)
         self.mic.setText("  Говорить")
         self.mic.setIcon(icon("mic", "#2b190d"))
         self.send.setEnabled(True)
@@ -1878,6 +1983,8 @@ class Station(QWidget):
                 text
                 or ("" if 0 < self.dialog_left < 3 else "Дождись надписи «Слушаю»"),
             )
+        if not text and image is None:
+            self.library.duck(self.quiet_music.isChecked())
         if not text and image is None and self.listener.neural:
             self.receiving = self.single = True
             self.listener.request("hear")
@@ -2189,7 +2296,14 @@ if __name__ == "__main__":
     window = Station()
     window.show()
     if "--phone" in sys.argv and "--preview" not in sys.argv:
-        QTimer.singleShot(0, lambda: window.phone(start_now=True))
+        def standalone_phone():
+            window.phone(start_now=True)
+            # Do not leave an extra panel behind when a temporary remote expires.
+            # Keep a player started from the phone alive, including a paused track.
+            if window.library.player is None:
+                window.close()
+
+        QTimer.singleShot(0, standalone_phone)
     if "--preview" in sys.argv:
         app.processEvents()
         for tab in (0, 1, 3, 4, 5, 6):

@@ -17,6 +17,9 @@ class Queue(QObject):
         self.path = state / "domovoy/library.json"
         self.index = -1
         self.player = None
+        self.output = None
+        self.volume_percent = 42
+        self.ducked = False
         self.files = []
         try:
             data = json.loads(self.path.read_text())
@@ -49,6 +52,18 @@ class Queue(QObject):
                 self.files.append(file)
         self.save()
 
+    def set_volume(self, percent):
+        self.volume_percent = max(0, min(100, int(percent)))
+        if self.output is not None:
+            scale = 0.25 if self.ducked else 1.0
+            self.output.setVolume(scale * self.volume_percent / 100)
+
+    def duck(self, active):
+        """Change only this Qt output. Never touch the system sink or alarms."""
+        if self.ducked != active:
+            self.ducked = active
+            self.set_volume(self.volume_percent)
+
     def play(self, index):
         if not 0 <= index < len(self.files):
             return
@@ -60,7 +75,7 @@ class Queue(QObject):
             from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 
             self.output = QAudioOutput(self)
-            self.output.setVolume(0.42)
+            self.set_volume(self.volume_percent)
             self.player = QMediaPlayer(self)
             self.player.setAudioOutput(self.output)
             self.player.errorOccurred.connect(

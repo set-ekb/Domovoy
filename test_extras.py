@@ -47,6 +47,23 @@ class Extras(unittest.TestCase):
         q.clear()
         self.assertTrue(track.exists())
 
+    def test_music_gain(self):
+        from unittest.mock import Mock
+        q = library.Queue(None, self.root)
+        q.output = Mock()
+        q.set_volume(40)
+        q.duck(True)
+        q.duck(True)
+        q.output.setVolume.assert_called_with(0.1)
+        q.set_volume(80)
+        q.output.setVolume.assert_called_with(0.2)
+        q.duck(False)
+        q.output.setVolume.assert_called_with(0.8)
+        q.set_volume(0)
+        q.duck(True)
+        q.duck(False)
+        q.output.setVolume.assert_called_with(0)
+
     def test_phone(self):
         events = []
         srv, url = remote.serve(

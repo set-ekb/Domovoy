@@ -207,19 +207,27 @@ class Controls:
                 return {"error": "Запрос уже завершён."}
             return self.jobs[job] or {"waiting": True}
 
-    def state(self):
+    def state(self, scopes=("sound", "agenda", "chat")):
         import bridge
         import desktop
 
-        result = {"provider": self.provider, "level": None, "events": [], "ring": False}
-        try:
-            raw = desktop.run("wpctl", "get-volume", desktop.SINK)
-            result.update(
-                level=round(100 * float(raw.split()[1].replace(",", "."))),
-                muted="MUTED" in raw,
-            )
-        except (ValueError, IndexError, OSError, sp.SubprocessError):
-            pass
+        result = {
+            "provider": self.provider if "chat" in scopes else None,
+            "level": None,
+            "events": [],
+            "ring": False,
+        }
+        if "sound" in scopes:
+            try:
+                raw = desktop.run("wpctl", "get-volume", desktop.SINK)
+                result.update(
+                    level=round(100 * float(raw.split()[1].replace(",", "."))),
+                    muted="MUTED" in raw,
+                )
+            except (ValueError, IndexError, OSError, sp.SubprocessError):
+                pass
+        if "agenda" not in scopes:
+            return result
         try:
             agenda = bridge.schedule()
             result["ring"] = (agenda.get("ring") or {}).get("id") in self.owned

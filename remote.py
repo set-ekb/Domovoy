@@ -1,6 +1,5 @@
 """Optional short-lived phone remote for a trusted LAN. No desktop command parser, notes or shell."""
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
 import ipaddress
 import json
 import re
@@ -8,7 +7,10 @@ import secrets
 import subprocess as sp
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+
+import phone_access
 
 PAGE = Path(__file__).with_name("remote.html")
 ACTIONS = {
@@ -68,7 +70,8 @@ def address():
 class Pairing:
     """One approved browser per QR session. Only the local UI can decide."""
 
-    def __init__(self, expires):
+    def __init__(self, expires, scopes=phone_access.SCOPES):
+        self.scopes = frozenset(scopes) & phone_access.SCOPES
         self.expires = expires
         self.lock = threading.Lock()
         self.pending = None
@@ -76,6 +79,32 @@ class Pairing:
         self.until = 0
         self.approved = None
         self.rejected = set()
+        self.remember = False
+        self.resumed = False
+        self.saved = False
+
+    def end(self):
+        with self.lock:
+            self.expires = 0
+            self.approved = self.pending = self.code = None
+
+    def reconnect(self, client, scopes):
+        if not re.fullmatch(r"[0-9a-f]{32}", client):
+            return False
+        with self.lock:
+            self._expire()
+            if (
+                time.monotonic() >= self.expires
+                or self.pending
+                or client in self.rejected
+                or (self.approved and self.approved != client)
+            ):
+                return False
+            if not self.approved:
+                self.scopes = self.scopes & scopes
+                self.approved = client
+                self.resumed = True
+            return True
 
     def _expire(self):
         if self.pending and time.monotonic() >= self.until:
@@ -90,7 +119,11 @@ class Pairing:
             if time.monotonic() >= self.expires or client in self.rejected:
                 return None
             if self.approved:
-                return {"ready": True} if secrets.compare_digest(self.approved, client) else None
+                return (
+                    {"ready": True}
+                    if secrets.compare_digest(self.approved, client)
+                    else None
+                )
             if not self.pending and len(self.rejected) < 12:
                 self.pending = client
                 self.until = min(self.expires, time.monotonic() + 90)
@@ -104,12 +137,13 @@ class Pairing:
             self._expire()
             return (self.pending, self.code) if self.pending else None
 
-    def decide(self, shown, accept):
+    def decide(self, shown, accept, *, remember=False):
         with self.lock:
             self._expire()
             if not self.pending or shown != (self.pending, self.code):
                 return False
             if accept:
+                self.remember = remember
                 self.approved = self.pending
             else:
                 self.rejected.add(self.pending)
@@ -118,9 +152,12 @@ class Pairing:
 
     def allows(self, client):
         with self.lock:
-            return bool(self.approved and client.isascii()
-                        and time.monotonic() < self.expires
-                        and secrets.compare_digest(self.approved, client))
+            return bool(
+                self.approved
+                and client.isascii()
+                and time.monotonic() < self.expires
+                and secrets.compare_digest(self.approved, client)
+            )
 
 
 class PhoneServer(HTTPServer):
@@ -140,7 +177,24 @@ class PhoneServer(HTTPServer):
         return "Открой пульт на телефоне для проверки связи"
 
 
-def serve(host, info, control, lifetime=900, *, playlist=None, station=None):
+def serve(
+    host,
+    info,
+    control,
+    lifetime=900,
+    *,
+    playlist=None,
+    station=None,
+    scopes=phone_access.SCOPES,
+    tls=None,
+    device=None,
+    port=None,
+):
+    if device is not None and tls is None:
+        raise ValueError("Remembering a browser requires HTTPS")
+    if port is None:
+        port = phone_access.PORT if tls else 0
+    scheme = "https" if tls else "http"
     key = secrets.token_urlsafe(24)
     expires = time.monotonic() + lifetime
     page = PAGE.read_bytes()
@@ -148,13 +202,28 @@ def serve(host, info, control, lifetime=900, *, playlist=None, station=None):
     class Request(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(2)
+            if tls:
+                self.request = tls.wrap_socket(self.request, server_side=True)
             super().setup()
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if tls:
+                    self.request.close()
+
+        @property
+        def rights(self):
+            return self.server.pairing.scopes
 
         def log_message(self, *args):
             pass
 
-        def reply(self, status, body=b"", ctype="application/json"):
+        def reply(self, status, body=b"", ctype="application/json", cookie=None):
             self.send_response(status)
+            if cookie and tls:
+                self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", ctype + "; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -184,55 +253,120 @@ def serve(host, info, control, lifetime=900, *, playlist=None, station=None):
                 return self.reply(200, page, "text/html")
             if not self.valid_link() or not self.paired():
                 return self.reply(403)
-            if station and re.fullmatch(r"/job/[0-9a-f]{20}", self.path):
-                return self.reply(200, json.dumps(station.result(self.path[5:])).encode())
+            if (
+                station
+                and "chat" in self.rights
+                and re.fullmatch(r"/job/[0-9a-f]{20}", self.path)
+            ):
+                return self.reply(
+                    200, json.dumps(station.result(self.path[5:])).encode()
+                )
             if self.path == "/info":
                 data = dict(info())
+                if "agenda" not in self.rights:
+                    data.pop("agenda", None)
                 if station:
-                    data["station"] = station.state()
-                if playlist:
+                    data["station"] = station.state(self.rights)
+                if playlist and "sound" in self.rights:
                     data["media"] = playlist.status
                 self.reply(200, json.dumps(data).encode())
                 self.server.last_seen = time.monotonic()
                 return
-            if self.path == "/queue" and playlist:
-                return self.reply(200, json.dumps(playlist.titles).encode())
+            if self.path == "/queue" and playlist and "sound" in self.rights:
+                titles = (
+                    playlist.titles
+                    if "titles" in self.rights
+                    else [f"Запись {n + 1}" for n in range(len(playlist.titles))]
+                )
+                return self.reply(200, json.dumps(titles).encode())
             self.reply(403)
 
         def do_POST(self):
             if (
-                not self.valid_link()
-                or self.headers.get("Origin") != "http://" + authority
+                not self.allowed()
+                or self.headers.get("Origin") != scheme + "://" + authority
             ):
                 return self.reply(403)
+            pairing = self.server.pairing
+            client = self.headers.get("X-Phone", "")
+            if self.path == "/resume" and device:
+                granted = device.verify(self.headers.get("Cookie", ""))
+                if granted is None or not pairing.reconnect(client, granted):
+                    return self.reply(200, b'{"ready":false}')
+                return self.reply(
+                    200,
+                    json.dumps(
+                        {"ready": True, "key": key, "scopes": sorted(self.rights)}
+                    ).encode(),
+                )
+            if not self.valid_link():
+                return self.reply(403)
             if self.path == "/pair":
-                reply = self.server.pairing.request(self.headers.get("X-Phone", ""))
+                reply = pairing.request(client)
                 if not reply:
                     return self.reply(403)
-                return self.reply(200, json.dumps(reply).encode())
+                cookie = None
+                if reply["ready"]:
+                    reply["scopes"] = sorted(self.rights)
+                    with pairing.lock:
+                        if not pairing.approved:
+                            return self.reply(403)
+                        if device and pairing.remember and not pairing.saved:
+                            try:
+                                cookie = device.issue(self.rights)
+                                pairing.saved = True
+                            except OSError:
+                                reply["saveFailed"] = True
+                return self.reply(200, json.dumps(reply).encode(), cookie=cookie)
             if not self.paired():
                 return self.reply(403)
             if station and self.path in ("/control", "/voice"):
                 from mobile import MAX_CLIP
+
                 voice = self.path == "/voice"
+                if voice and "chat" not in self.rights:
+                    return self.reply(403)
                 limit = MAX_CLIP if voice else 4096
                 kind = "application/octet-stream" if voice else "application/json"
                 try:
-                    size = int(self.headers.get("Content-Length","0"))
-                    if (not 0 < size <= limit or self.headers.get_content_type() != kind
-                            or self.headers.get("Transfer-Encoding") is not None):
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if (
+                        not 0 < size <= limit
+                        or self.headers.get_content_type() != kind
+                        or self.headers.get("Transfer-Encoding") is not None
+                    ):
                         return self.reply(413)
                     self.request.settimeout(4)
                     raw = self.rfile.read(size)
-                    if len(raw) != size or not self.allowed():
+                    if len(raw) != size or not self.allowed() or not self.paired():
                         return self.reply(403)
-                    result = station.start("voice", raw) if voice else station.action(json.loads(raw))
-                except (OSError, ValueError, KeyError, TypeError, RecursionError, sp.SubprocessError, IndexError):
-                    result = {"error":"Не удалось выполнить действие. Проверь значение и состояние станции."}
+                    if voice:
+                        result = station.start("voice", raw)
+                    else:
+                        data = json.loads(raw)
+                        if not isinstance(data, dict):
+                            raise ValueError
+                        if phone_access.ACTIONS.get(data.get("op")) not in self.rights:
+                            return self.reply(403)
+                        result = station.action(data)
+                except (
+                    OSError,
+                    ValueError,
+                    KeyError,
+                    TypeError,
+                    RecursionError,
+                    sp.SubprocessError,
+                    IndexError,
+                ):
+                    result = {
+                        "error": "Не удалось выполнить действие. Проверь значение и состояние станции."
+                    }
                 return self.reply(200, json.dumps(result).encode())
             if self.path == "/ping":
                 self.server.last_ping = self.server.last_seen = time.monotonic()
                 return self.reply(204)
+            if "sound" not in self.rights:
+                return self.reply(403)
             cmd = ACTIONS.get(self.path)
             if cmd:
                 control(cmd)
@@ -245,16 +379,17 @@ def serve(host, info, control, lifetime=900, *, playlist=None, station=None):
                     return self.reply(204)
             self.reply(403)
 
-    server = PhoneServer((host, 0), Request)
-    server.pairing = Pairing(expires)
+    server = PhoneServer((host, port), Request)
+    server.pairing = Pairing(expires, scopes)
     server.station = station
     authority = f"{host}:{server.server_port}"
     thread = threading.Thread(target=server.serve_forever, args=(0.15,), daemon=True)
     thread.start()
-    return server, "http://" + authority + "/#" + key
+    return server, scheme + "://" + authority + "/#" + key
 
 
 def close(server):
+    server.pairing.end()
     server.shutdown()
     server.server_close()
     if server.station:

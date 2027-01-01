@@ -42,7 +42,7 @@ meter{width:100%;height:14px;accent-color:#8bcfc1}
 #counts div{background:#1c1d24;border-radius:14px;padding:12px 2px;font-size:clamp(11px,3vw,14px);color:#cac7d3}
 #counts b{display:block;font-size:25px;color:#ffbb82}
 footer{margin-top:18px;color:#9ea1b2;font-size:13px}
-nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;background:#20222a;border-radius:16px;padding:4px;margin:18px 0 12px}
+nav{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px;background:#20222a;border-radius:16px;padding:4px;margin:18px 0 12px}
 nav button{background:transparent;font-size:14px;color:#d3cfd8;border-radius:12px;padding:13px 0}
 nav button[aria-pressed=true],button.primary,.primary{background:#ffb277;color:#302013}
 .card{border-radius:20px;background:#1c1d25;padding:16px;margin:12px 0}
@@ -67,6 +67,8 @@ select{font:inherit;color:inherit;background:#272932;padding:11px;border:1px sol
 #clip{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 #cliplabel{background:#383b49;padding:14px 6px;border-radius:13px;font-weight:600}
 #clip:focus+label{outline:2px solid #ffb277}
+#recorder{width:100%;margin-top:12px}
+#recorder[aria-pressed=true]{background:#893544}
 #voiceStatus{color:#ffd1a6;margin-top:10px}
 #timerStart{min-width:90px}
 #ask .strip button{padding-inline:5px}
@@ -122,10 +124,12 @@ button, input, label{touch-action:manipulation}
 <form class="card" id="ask">
 <textarea maxlength="600" placeholder="Напиши вопрос или надиктуй его…" id="question" aria-label="Вопрос"></textarea>
 <div class="strip"><input id="clip" type="file" accept="audio/*" capture="user"><label for="clip" id="cliplabel">Голос</label><button id="submit" class="primary">Отправить</button></div>
+<button type="button" id="recorder" hidden aria-pressed="false">Записать с микрофона</button>
+<button type="button" id="cancelRec" hidden>Отменить запись</button>
 <small id="voiceStatus" role="status"></small>
 </form>
 <small>Голос · запиши или выбери аудио до 15 секунд и 2 МБ. Станция распознает речь. Проверь текст и нажми «Отправить». Можно использовать диктовку клавиатуры.</small>
-<p><small>Этот чат отдельный. Не вводи пароли и личные данные. Соединение по HTTP.</small></p>
+<p><small>Этот чат отдельный. Не вводи пароли и личные данные.</small></p>
 </section>
 <section data-page id="agenda" hidden>
 <div class="card"><h2>Новое событие</h2>
@@ -155,10 +159,13 @@ button, input, label{touch-action:manipulation}
 <section id="counts" aria-label="События расписания"><div><b id="timer">—</b>Таймеры</div><div><b id="alarm">—</b>Будильники</div><div><b id="reminder">—</b>Напоминания</div></section>
 </section>
 </main>
-<footer>Только для доверенного Wi-Fi · HTTP без шифрования. Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
+<footer>Только для доверенного Wi-Fi · <span id="transport">HTTP без шифрования</span>. Пульт действует 15 минут. Закрытие окна на станции завершит сеанс.</footer>
 <script>
 const el=id=>document.getElementById(id), samples=[];
-let key=location.hash.slice(1), client='', paired=false;
+const secure=location.protocol==='https:';
+if(secure)el('transport').textContent='HTTPS';
+let key=location.hash.slice(1), client='', paired=false, attempted=false;
+let rights=new Set(['sound','chat','agenda']);
 try{
   const saved=JSON.parse(sessionStorage.getItem('pair')||'null');
   if(saved&&(!key||saved.key===key)){key=saved.key;client=saved.client}
@@ -245,7 +252,7 @@ async function request(op,method='GET',body){
   finally{clearTimeout(timer)}
   if(r.status===403)closed=true;
   if(!r.ok)throw Error();
-  if(method==='GET'||op==='pair'||body)return r.json();
+  if(method==='GET'||op==='pair'||op==='resume'||body)return r.json();
 }
 function controls(enabled){
   online=enabled;
@@ -253,6 +260,7 @@ function controls(enabled){
   el('tracks').querySelectorAll('button').forEach(b=>b.disabled=!enabled);
 }
 function offline(){
+  cancelRecording();
   if(closed||!paired){
     el('pair').hidden=false;
     el('control').hidden=true;
@@ -300,8 +308,17 @@ async function refresh(){
   reading=true;
   try{
     if(!paired){
+      let answer;
+      if(secure&&!attempted){
+        answer=await request('resume','POST');
+        attempted=true;
+        if(answer.ready){
+          key=answer.key;
+          try{sessionStorage.setItem('pair',JSON.stringify({key,client}))}catch{}
+        }
+      }
       if(!key){closed=true;offline();return}
-      const answer=await request('pair','POST');
+      if(!answer?.ready)answer=await request('pair','POST');
       if(closed)return;
       if(!answer.ready){
         el('link').textContent='Сопряжение';
@@ -310,11 +327,18 @@ async function refresh(){
         el('help').textContent='Если цифры совпадают, нажми «Код совпадает» на мини-ПК. На подтверждение есть 90 секунд.';
         return;
       }
+      if(answer.scopes)rights=new Set(answer.scopes);
+      const tabs=Array.from(document.querySelectorAll('[data-tab]'));
+      for(const tab of tabs)tab.hidden=tab.dataset.tab!=='station'&&!rights.has(tab.dataset.tab);
+      el('counts').hidden=!rights.has('agenda');
+      if(!rights.has('sound'))tabs.find(t=>!t.hidden)?.click();
       paired=true;
+      if(answer.saveFailed)notify('Разрешение действует только до закрытия пульта.');
       el('code').textContent='';
       el('pair').hidden=true;
       el('control').hidden=false;
     }
+    if(!rights.has('sound'))tracks=[];
     if(!tracks){
       const list=await request('queue');
       if(closed)return;
@@ -339,6 +363,7 @@ function notify(text){
 }
 for(const tab of document.querySelectorAll('[data-tab]')){
   tab.onclick=()=>{
+    if(tab.dataset.tab!=='chat')cancelRecording();
     for(const section of document.querySelectorAll('[data-page]'))section.hidden=section.id!==tab.dataset.tab;
     for(const other of document.querySelectorAll('[data-tab]'))other.setAttribute('aria-pressed',String(other===tab));
     el('feedback').hidden=true;
@@ -430,7 +455,7 @@ function bubble(text,mine){
 }
 async function submitQuestion(file){
   if(closed||!online)return notify('Нет связи со станцией');
-  if(working)return;
+  if(working||recording)return;
   const input=el('question'), text=input.value.trim(),status=el('voiceStatus');
   if(!file&&!text)return;
   if(file&&text&&!confirm('Заменить черновик текстом записи?'))return;
@@ -463,6 +488,70 @@ async function submitQuestion(file){
     working=false;
     el('submit').disabled=el('clip').disabled=el('forget').disabled=input.disabled=false;
   }
+}
+let recording=null;
+function recordingState(active){
+  el('recorder').textContent=active?'Готово · остановить':'Записать с микрофона';
+  el('recorder').setAttribute('aria-pressed',String(active));
+  el('cancelRec').hidden=!active;
+  el('clip').disabled=el('submit').disabled=el('forget').disabled=active;
+}
+function stopRecording(item,send){
+  if(recording!==item)return;
+  item.send=send;
+  clearTimeout(item.timer);
+  if(item.rec?.state==='recording')item.rec.stop();
+  item.stream?.getTracks().forEach(t=>t.stop());
+  if(!send||!item.rec){
+    recording=null;
+    recordingState(false);
+    el('voiceStatus').textContent='Запись отменена.';
+  }
+}
+function cancelRecording(){if(recording)stopRecording(recording,false)}
+async function recordVoice(){
+  if(recording){stopRecording(recording,true);return}
+  if(!online||closed||working||!rights.has('chat'))return;
+  const item={parts:[]};
+  recording=item;
+  recordingState(true);
+  el('voiceStatus').textContent='Разреши микрофон для короткой записи.';
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+    if(recording!==item||document.hidden||closed||!online){
+      stream.getTracks().forEach(t=>t.stop());
+      if(recording===item)cancelRecording();
+      return;
+    }
+    item.stream=stream;
+    const rec=item.rec=new MediaRecorder(stream);
+    rec.ondataavailable=e=>{if(recording===item&&e.data.size)item.parts.push(e.data)};
+    rec.onerror=()=>{if(recording===item)cancelRecording()};
+    rec.onstop=()=>{
+      stream.getTracks().forEach(t=>t.stop());
+      if(recording!==item)return;
+      clearTimeout(item.timer);
+      recording=null;
+      recordingState(false);
+      el('voiceStatus').textContent='';
+      if(item.send&&!closed&&online&&!document.hidden)submitQuestion(new Blob(item.parts,{type:rec.mimeType}));
+    };
+    rec.start();
+    el('voiceStatus').textContent='Идёт запись. Остановлю через 15 секунд.';
+    item.timer=setTimeout(()=>stopRecording(item,true),15000);
+  }catch{
+    if(recording===item){
+      cancelRecording();
+      el('voiceStatus').textContent='Микрофон недоступен. Используй кнопку «Голос» или диктовку клавиатуры.';
+    }
+  }
+}
+if(secure&&window.isSecureContext&&navigator.mediaDevices?.getUserMedia&&window.MediaRecorder){
+  el('recorder').hidden=false;
+  el('recorder').onclick=recordVoice;
+  el('cancelRec').onclick=cancelRecording;
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelRecording()});
+  window.addEventListener('pagehide',cancelRecording);
 }
 on('ask','submit',e=>{e.preventDefault();submitQuestion(null)});
 on('clip','change',e=>{const file=e.target.files[0];if(file)submitQuestion(file);e.target.value=''});
